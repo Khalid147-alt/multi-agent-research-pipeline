@@ -243,7 +243,14 @@ Vite proxies `/research`, `/report`, `/history`, `/health`, `/ws` to `:8000`, so
   log rows, fixed WS ticket session binding, self-hosted woff2 fonts, and
   CSP/security headers in `vercel.json`. E2E smoke test passed locally
   (4 agents → cited report with 14 sources, sections, confidence chart);
-  headless Chrome verified home + report pages render. Changes not yet committed/pushed.
+  headless Chrome verified home + report pages render. Committed in
+  72d05fd/fcf1740/940971f/5a5a2b5/94ac88b and pushed to GitHub. Vercel prod
+  redeployed at https://research-pipeline-eta.vercel.app (deploy via repo root,
+  not `frontend/`). Backend changes staged in `D:\hf-space-research` commit
+  7297770 but **not pushed**: the HF token (`zahid122`) has no write access to
+  `Khalid147/research-pipeline-backend` (git push rejected; variables API 403).
+  Frontend includes a ticketless-WS fallback so it works against the legacy HF
+  backend until the Space is updated with a token that has write access.
 
 - **2026-05-20** — Production demo was broken. Real root cause was a missing
   pip package: CrewAI 1.14.4's native `gemini/` provider imports `google-genai`

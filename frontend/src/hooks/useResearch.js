@@ -185,7 +185,9 @@ export function useResearch() {
     sessionId,
     errorMsg,
     user,
-    isAuthenticated: Boolean(user),
+    // In demo mode (no Supabase configured) the backend accepts anonymous
+    // requests, so report actions such as PDF export and sharing stay enabled.
+    isAuthenticated: Boolean(user) || !supabaseConfigured,
     authLoading,
     startResearch,
     cancel,
