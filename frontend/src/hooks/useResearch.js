@@ -89,11 +89,21 @@ export function useResearch() {
     setSessionId(sid)
 
     try {
-      const ticketRes = await api.getTicket(sid)
-      const ticket = ticketRes.ticket
-      if (!ticket) throw new Error("Could not obtain a session ticket.")
+      let ticket = null
+      try {
+        const ticketRes = await api.getTicket(sid)
+        ticket = ticketRes?.ticket || null
+        if (!ticket) throw new Error("Could not obtain a session ticket.")
+      } catch (ticketErr) {
+        // Compatibility with older backends that expose the progress socket
+        // without one-time tickets (404 on /api/ticket).
+        if (ticketErr.status === 404) ticket = null
+        else throw ticketErr
+      }
 
-      const wsUrl = `${WS_BASE}/ws/progress/${sid}?ticket=${encodeURIComponent(ticket)}`
+      const wsUrl = ticket
+        ? `${WS_BASE}/ws/progress/${sid}?ticket=${encodeURIComponent(ticket)}`
+        : `${WS_BASE}/ws/progress/${sid}`
       const ws = new WebSocket(wsUrl)
       wsRef.current = ws
 

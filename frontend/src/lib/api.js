@@ -13,18 +13,24 @@ async function authHeaders(extra = {}) {
   return token ? { ...extra, Authorization: `Bearer ${token}` } : { ...extra }
 }
 
-async function errorMessage(res) {
+async function apiError(res) {
+  let message
   try {
     const data = await res.json()
     if (data?.detail) {
-      return typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail)
+      message = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail)
     }
   } catch {
     /* ignore */
   }
-  if (res.status === 401) return "Please sign in to continue."
-  if (res.status === 429) return "Too many requests. Please wait a moment and try again."
-  return `Request failed (${res.status})`
+  if (!message) {
+    if (res.status === 401) message = "Please sign in to continue."
+    else if (res.status === 429) message = "Too many requests. Please wait a moment and try again."
+    else message = `Request failed (${res.status})`
+  }
+  const err = new Error(message)
+  err.status = res.status
+  return err
 }
 
 export async function startResearch(topic) {
@@ -33,7 +39,7 @@ export async function startResearch(topic) {
     headers: await authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ topic }),
   })
-  if (!res.ok) throw new Error(await errorMessage(res))
+  if (!res.ok) throw await apiError(res)
   return res.json()
 }
 
@@ -41,7 +47,7 @@ export async function getReport(sessionId) {
   const res = await fetch(`${BASE}/report/${encodeURIComponent(sessionId)}`, {
     headers: await authHeaders(),
   })
-  if (!res.ok) throw new Error(await errorMessage(res))
+  if (!res.ok) throw await apiError(res)
   return res.json()
 }
 
@@ -57,7 +63,7 @@ export async function downloadPdf(sessionId) {
   const res = await fetch(`${BASE}/report/${encodeURIComponent(sessionId)}/pdf`, {
     headers: await authHeaders(),
   })
-  if (!res.ok) throw new Error(await errorMessage(res))
+  if (!res.ok) throw await apiError(res)
   const blob = await res.blob()
   const url = URL.createObjectURL(blob)
   const a = document.createElement("a")
@@ -76,6 +82,6 @@ export async function getTicket(sessionId) {
     `${BASE}/api/ticket?session_id=${encodeURIComponent(sessionId)}`,
     { method: "POST", headers: await authHeaders() },
   )
-  if (!res.ok) throw new Error(await errorMessage(res))
+  if (!res.ok) throw await apiError(res)
   return res.json()
 }
