@@ -22,9 +22,6 @@ class Settings(BaseSettings):
     supabase_jwks_url: str = ""
     # Comma-separated exact CORS origins. Empty uses the built-in defaults.
     allowed_origins: str = ""
-    # In production, anonymous access is rejected unless this is explicitly
-    # enabled (used for the public demo before Supabase is configured).
-    allow_demo_mode: bool = False
 
     class Config:
         env_file = ".env"

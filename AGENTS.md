@@ -236,9 +236,10 @@ Vite proxies `/research`, `/report`, `/history`, `/health`, `/ws` to `:8000`, so
   backend auth/DB/crew/schema/scraper, and restored `/health` → sqlite OK.
   `npm run build` passes. Default LLM provider switched to `gemini` (Groq not
   native in crewai 1.14). Both servers run locally: backend :8000, Vite :5173.
-  Local dev without Supabase uses `local-dev-user`; production fail-closed
-  unless `ALLOW_DEMO_MODE=true` is explicitly set (needed on HF until Supabase
-  is configured). Also added per-user concurrency/daily-quota guards + audit
+  Without Supabase configured (local or HF) requests run in demo mode under
+  `local-dev-user`; once `SUPABASE_PROJECT_REF` / `SUPABASE_JWKS_URL` is set,
+  every request requires a valid Supabase JWT. Also added per-user
+  concurrency/daily-quota guards + audit
   log rows, fixed WS ticket session binding, self-hosted woff2 fonts, and
   CSP/security headers in `vercel.json`. E2E smoke test passed locally
   (4 agents → cited report with 14 sources, sections, confidence chart);

@@ -49,27 +49,6 @@ def _get_jwks() -> Optional[dict]:
     return _jwks_cache
 
 
-def _is_production() -> bool:
-    env = get_settings().environment or os.environ.get("ENVIRONMENT", "development")
-    return env.lower() == "production"
-
-
-def _demo_mode_allowed() -> bool:
-    """Anonymous demo fallback.
-
-    - Local development (ENVIRONMENT != production): always allowed when no
-      Supabase project is configured.
-    - Production: fail closed unless ALLOW_DEMO_MODE=true is explicitly set.
-      This keeps the public HuggingFace demo usable before Supabase is wired
-      up without silently disabling auth in a real deployment.
-    """
-    if not _is_production():
-        return True
-    if get_settings().allow_demo_mode:
-        return True
-    return os.environ.get("ALLOW_DEMO_MODE", "false").lower() in {"1", "true", "yes"}
-
-
 def _verify_token(token: str) -> dict:
     jwks_url = _jwks_url()
     if not jwks_url:
@@ -124,7 +103,10 @@ def get_current_user(request: Request) -> str:
         logger.info("User authenticated: %s", user_id)
         return user_id
 
-    if not _jwks_url() and _demo_mode_allowed():
+    if not _jwks_url():
+        # Supabase auth is not configured — anonymous demo mode.
+        # As soon as SUPABASE_PROJECT_REF / SUPABASE_JWKS_URL is set, every
+        # request must present a valid Bearer token.
         return "local-dev-user"
 
     raise HTTPException(status_code=401, detail="Unauthorized")

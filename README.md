@@ -122,8 +122,8 @@ Free tiers are sufficient for normal use.
 
 - Dockerfile: `backend/Dockerfile.huggingface`
 - Port: `7860`
-- Variables: `USE_SQLITE=true`, `ENVIRONMENT=production`, `ALLOW_DEMO_MODE=true` (remove once Supabase auth is configured)
-- Secrets: `GEMINI_API_KEY`, `TAVILY_API_KEY`; optional `SUPABASE_PROJECT_REF` (or `SUPABASE_JWKS_URL`) for real accounts
+- Variables: `USE_SQLITE=true`, `ENVIRONMENT=production`
+- Secrets: `GEMINI_API_KEY`, `TAVILY_API_KEY`; optional `SUPABASE_PROJECT_REF` (or `SUPABASE_JWKS_URL`) for real accounts (without it the API runs in demo mode)
 - WebSocket URL must use `wss://` (HF proxies HTTPS).
 
 ### Vercel (frontend)

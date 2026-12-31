@@ -141,20 +141,11 @@ async def lifespan(app: FastAPI):
         _init_jwks(jwks_url)
         logger.info("Supabase JWKS client initialized")
     else:
-        demo = (
-            settings.environment.lower() != "production"
-            or settings.allow_demo_mode
+        logger.warning(
+            "Supabase is not configured (no SUPABASE_PROJECT_REF / SUPABASE_JWKS_URL). "
+            "Running in demo mode under 'local-dev-user'; set one of those env vars "
+            "to require Supabase accounts."
         )
-        if demo:
-            logger.warning(
-                "Supabase is not configured (no SUPABASE_PROJECT_REF / SUPABASE_JWKS_URL). "
-                "Running in demo mode under 'local-dev-user'; accounts are disabled."
-            )
-        else:
-            logger.error(
-                "Supabase is not configured and ALLOW_DEMO_MODE is not enabled. "
-                "Authenticated requests will be rejected with 401."
-            )
 
     gemini_ok = await _gemini_health_check()
     if not gemini_ok:
