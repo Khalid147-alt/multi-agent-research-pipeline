@@ -223,6 +223,27 @@ Vite proxies `/research`, `/report`, `/history`, `/health`, `/ws` to `:8000`, so
 
 ## Session log (append a one-line entry per work block)
 
+- **2026-12-31** — Vercel build was failing because commit 58bc14a left the
+  frontend with invalid JSX (`App.jsx`, `ReportViewer.jsx`, `TopicInput.jsx`),
+  hooks called at module scope in `useResearch.js`, missing deps
+  (`react-router-dom`, `react-helmet-async`, `@supabase/supabase-js`), and no
+  Tailwind directives. Backend was also unbootable: missing `slowapi`,
+  undefined helpers in `main.py`, broken `auth.py`, mismatched DB table names
+  (`sessions`/`research_sessions`), missing `user_id` columns, invalid
+  Pydantic v1 schemas, broken scraper (missing `urlparse`). Rebuilt the broken
+  frontend files (App, ReportViewer, HistorySidebar, TopicInput, hook, API
+  client, tokens + Tailwind CSS-var mapping, Vite proxy to localhost), repaired
+  backend auth/DB/crew/schema/scraper, and restored `/health` → sqlite OK.
+  `npm run build` passes. Default LLM provider switched to `gemini` (Groq not
+  native in crewai 1.14). Both servers run locally: backend :8000, Vite :5173.
+  Local dev without Supabase uses `local-dev-user`; production fail-closed
+  unless `ALLOW_DEMO_MODE=true` is explicitly set (needed on HF until Supabase
+  is configured). Also added per-user concurrency/daily-quota guards + audit
+  log rows, fixed WS ticket session binding, self-hosted woff2 fonts, and
+  CSP/security headers in `vercel.json`. E2E smoke test passed locally
+  (4 agents → cited report with 14 sources, sections, confidence chart);
+  headless Chrome verified home + report pages render. Changes not yet committed/pushed.
+
 - **2026-05-20** — Production demo was broken. Real root cause was a missing
   pip package: CrewAI 1.14.4's native `gemini/` provider imports `google-genai`
   at runtime, but `requirements.huggingface.txt` only had the older

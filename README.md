@@ -86,6 +86,11 @@ uvicorn main:app --port 8000
 
 Verify: `curl http://localhost:8000/health` → `{"status":"ok","db":"sqlite"}`.
 
+Without Supabase env vars, local development runs in demo mode under the
+single `local-dev-user` (no sign-in). To enable accounts, set
+`SUPABASE_PROJECT_REF` (or `SUPABASE_JWKS_URL`) in `backend/.env` and
+`VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` in `frontend/.env`.
+
 ### 2. Frontend
 
 ```powershell
@@ -117,8 +122,8 @@ Free tiers are sufficient for normal use.
 
 - Dockerfile: `backend/Dockerfile.huggingface`
 - Port: `7860`
-- Variables: `USE_SQLITE=true`, `ENVIRONMENT=production`
-- Secrets: `GEMINI_API_KEY`, `TAVILY_API_KEY`
+- Variables: `USE_SQLITE=true`, `ENVIRONMENT=production`, `ALLOW_DEMO_MODE=true` (remove once Supabase auth is configured)
+- Secrets: `GEMINI_API_KEY`, `TAVILY_API_KEY`; optional `SUPABASE_PROJECT_REF` (or `SUPABASE_JWKS_URL`) for real accounts
 - WebSocket URL must use `wss://` (HF proxies HTTPS).
 
 ### Vercel (frontend)
@@ -127,7 +132,9 @@ Free tiers are sufficient for normal use.
 cd frontend
 vercel --prod \
   -e VITE_BACKEND_URL=https://your-space.hf.space \
-  -e VITE_BACKEND_WS_URL=wss://your-space.hf.space
+  -e VITE_BACKEND_WS_URL=wss://your-space.hf.space \
+  -e VITE_SUPABASE_URL=https://your-project-ref.supabase.co \
+  -e VITE_SUPABASE_ANON_KEY=your-anon-key
 ```
 
 ---
