@@ -1,12 +1,13 @@
 import logging
 import re
+import tempfile
 from pathlib import Path
 from typing import Optional
 
 import aiosqlite
 
 logger = logging.getLogger(__name__)
-DB_PATH = Path("/tmp/research_pipeline.db")
+DB_PATH = Path(tempfile.gettempdir()) / "research_pipeline.db"
 _pool = None  # shim — aiosqlite opens per-call
 
 _PLACEHOLDER_RE = re.compile(r"\$\d+")
@@ -72,7 +73,17 @@ def get_pool():
 async def init_schema():
     schema_path = Path(__file__).parent / "sqlite_schema.sql"
     async with aiosqlite.connect(DB_PATH) as conn:
-        schema = schema_path.read_text()
+        schema = schema_path.read_text(encoding="utf-8")
         await conn.executescript(schema)
+        # Best-effort in-place migration for databases created by older builds.
+        for table, column in (
+            ("reports", "user_id"),
+            ("reports", "pdf_path"),
+            ("research_sessions", "error_message"),
+        ):
+            cur = await conn.execute(f"PRAGMA table_info({table})")
+            cols = {row[1] for row in await cur.fetchall()}
+            if cols and column not in cols:
+                await conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
         await conn.commit()
     logger.info(f"SQLite schema applied at {DB_PATH}")

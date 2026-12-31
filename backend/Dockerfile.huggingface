@@ -5,6 +5,7 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     USE_SQLITE=true \
     ENVIRONMENT=production \
+    CREWAI_TRACING_ENABLED=false \
     HF_HOME=/tmp/hf \
     XDG_CACHE_HOME=/tmp/.cache
 

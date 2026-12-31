@@ -14,9 +14,17 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-3.5-flash-lite"
     groq_model: str = "llama-3.3-70b-versatile"
     # Which provider the agent LLM factories should use. "groq" | "gemini".
-    # Default to groq: its free tier comfortably runs a full 4-agent crew,
-    # whereas Gemini free tier is capped at 20 req/day per model.
-    llm_provider: str = "groq"
+    # Gemini is the default: crewai 1.14 has no native Groq provider and
+    # LiteLLM conflicts with crewai's openai pin (see AGENTS.md).
+    llm_provider: str = "gemini"
+    # Auth (Supabase JWT verification). Leave unset for local dev/demo mode.
+    supabase_project_ref: str = ""
+    supabase_jwks_url: str = ""
+    # Comma-separated exact CORS origins. Empty uses the built-in defaults.
+    allowed_origins: str = ""
+    # In production, anonymous access is rejected unless this is explicitly
+    # enabled (used for the public demo before Supabase is configured).
+    allow_demo_mode: bool = False
 
     class Config:
         env_file = ".env"

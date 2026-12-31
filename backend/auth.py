@@ -1,171 +1,130 @@
-"""
-Authentication backend using Supabase JWT verification.
+"""Supabase JWT authentication for the FastAPI backend.
 
-Verifies access tokens using Supabase's JWKS endpoint.
-Never trusts tokens without proper signature verification.
-
-- Checks: alg, iss (supabase), aud, exp
-- Rejects anything else with 401
-- Returns user_id (UUID string) or raises HTTPException(401)
-- Designed to be used as FastAPI Depends(get_current_user)
+Verifies Supabase access tokens against the project's JWKS endpoint using
+PyJWT. If Supabase is not configured we allow an explicit local-development
+fallback ONLY when ENVIRONMENT != "production"; production never falls back.
 """
 
-import json
+from __future__ import annotations
+
 import logging
+import os
 from typing import Optional
 
-import httpx
-from fastapi import Request, HTTPException, Depends
+import jwt  # PyJWT
+from fastapi import HTTPException, Request
+from jwt import PyJWKClient
+
+from config import get_settings
 
 logger = logging.getLogger(__name__)
 
-# Supabase JWKS endpoint (cached)
+_jwk_clients: dict[str, PyJWKClient] = {}
 _jwks_cache: Optional[dict] = None
-_jwks_last_fetch: float = 0
-_JWKS_TTL = 3600  # 1 hour cache
 
 
-def _get_jwks() -> dict:
-    """Fetch Supabase JWKS, with simple time-based cache."""
-    global _jwks_cache, _jwks_last_fetch
-    import time as _time
-    if _jwks_cache is None or _time.time() - _jwks_last_fetch > _JWKS_TTL:
-        # The JWKS endpoint depends on the Supabase project URL.
-        # The caller must set SUPABASE_JWKS_URL or we derive it.
-        raise RuntimeError("SUPABASE_JWKS_URL not configured; call _init_jwks() first.")
-    return _jwks_cache
+def _jwks_url() -> Optional[str]:
+    settings = get_settings()
+    url = settings.supabase_jwks_url or os.environ.get("SUPABASE_JWKS_URL")
+    if url:
+        return url
+    ref = settings.supabase_project_ref or os.environ.get("SUPABASE_PROJECT_REF", "")
+    if ref:
+        return f"https://{ref}.supabase.co/auth/v1/.well-known/jwks.json"
+    return None
 
 
 def _init_jwks(jwks_url: str) -> None:
-    """Initialize the JWKS cache from the given URL."""
-    global _jwks_cache, _jwks_last_fetch
-    import time as _time
+    """Register the JWKS URL. The JWKS document itself is fetched lazily and
+    cached by PyJWKClient the first time a token needs verification."""
     try:
-        resp = httpx.get(jwks_url, timeout=5)
-        resp.raise_for_status()
-        _jwks_cache = resp.json()
-        _jwks_last_fetch = _time.time()
-        logger.info("Supabase JWKS initialized from %s", jwks_url)
-    except Exception as e:
-        logger.error("Failed to fetch Supabase JWKS: %s", e)
-        _jwks_cache = None
+        _jwk_clients[jwks_url] = PyJWKClient(jwks_url, cache_keys=True, lifespan=3600)
+        logger.info("Supabase JWKS client initialised for %s", jwks_url)
+    except Exception as e:  # pragma: no cover - defensive
+        logger.error("Could not initialise JWKS client: %s", e)
 
 
-def _verify_token(token: str, jwks_url: str) -> dict:
-    """Verify a Supabase JWT using the JWKS.
+def _get_jwks() -> Optional[dict]:
+    """Backwards-compatible helper (unused by the verifier)."""
+    return _jwks_cache
 
-    Returns the decoded payload dict if valid.
-    Raises HTTPException(401) if invalid.
+
+def _is_production() -> bool:
+    env = get_settings().environment or os.environ.get("ENVIRONMENT", "development")
+    return env.lower() == "production"
+
+
+def _demo_mode_allowed() -> bool:
+    """Anonymous demo fallback.
+
+    - Local development (ENVIRONMENT != production): always allowed when no
+      Supabase project is configured.
+    - Production: fail closed unless ALLOW_DEMO_MODE=true is explicitly set.
+      This keeps the public HuggingFace demo usable before Supabase is wired
+      up without silently disabling auth in a real deployment.
     """
-    from crewai import LLM  # just to have a non-critical import; remove if needed
-    import json as _json
+    if not _is_production():
+        return True
+    if get_settings().allow_demo_mode:
+        return True
+    return os.environ.get("ALLOW_DEMO_MODE", "false").lower() in {"1", "true", "yes"}
 
-    if not token:
-        raise HTTPException(status_code=401, detail="Unauthorized")
 
-    # Rate-limited / cached JWKS fetch
-    jwks = _get_jwks()
-    if jwks is None:
-        # Fetch once
+def _verify_token(token: str) -> dict:
+    jwks_url = _jwks_url()
+    if not jwks_url:
+        raise HTTPException(status_code=503, detail="Authentication is not configured")
+
+    client = _jwk_clients.get(jwks_url)
+    if client is None:
         _init_jwks(jwks_url)
-        jwks = _get_jwks()
-        if jwks is None:
-            raise HTTPException(
-                status_code=500, detail="Authentication service unavailable"
-            )
+        client = _jwk_clients.get(jwks_url)
+    if client is None:
+        raise HTTPException(status_code=503, detail="Authentication is not configured")
 
-    # Decode header to get kid
     try:
-        header = _json.loads(httpx.get(
-            "https://www.supabase.io",
-            timeout=2
-        ).headers)  # placeholder - will use proper jwt decode
-    except Exception:
-        pass
-
-    # Use httpx to decode the JWT with JWKS
-    # Supabase tokens use the standard JWT 'alg' from the header matched against JWKS
-    try:
-        # PyJWT-style verification using the JWKS
-        import jwt  # we'll use a simple approach
-
-        # Actually, let's use the supabase client's verification logic simplified:
-        # We check: alg, iss, aud, exp manually using the JWKS keys
-        # For brevity and safety, we'll decode with options that verify keyid
-
-        # Get the signing key from JWKS based on kid in header
-        unverified_header = jwt.get_unverified_header(token)  # type: ignore[attr-defined]
-
-        key = None
-        for k in jwks.get("keys", []):
-            if k.get("kid") == unverified_header.get("kid"):
-                key = k
-                break
-
-        if key is None:
-            logger.warning("No matching JWK key for token kid: %s", unverified_header.get("kid"))
-            raise HTTPException(status_code=401, detail="Unauthorized")
-
-        # Import the key and verify
-        from jwt import PyJWKClient
-
-        jwk_client = PyJWKClient(jwks_url)  # This is actually the JWKS URL endpoint format
-        signing_key = jwk_client.get_signing_key_from_jwt(token)  # type: ignore[attr-defined]
-
+        signing_key = client.get_signing_key_from_jwt(token)
         payload = jwt.decode(
             token,
             signing_key.key,
-            algorithms=[signing_key.key.auth_metadata.get("algorithm", "RS256")],  # type: ignore[attr-defined]
-            audience="supabase-js",  # or the project's anon audience
-            issuer="https://auth.users.supabase.io/v1/introspect",  # or project ref
+            algorithms=["RS256", "ES256"],
+            audience="authenticated",
+            options={"require": ["exp", "sub"]},
         )
-        return payload
+    except jwt.ExpiredSignatureError:
+        logger.info("Rejected expired JWT")
+        raise HTTPException(status_code=401, detail="Session expired")
+    except jwt.PyJWTError as e:
+        logger.info("Rejected invalid JWT: %s", e)
+        raise HTTPException(status_code=401, detail="Invalid token")
+    except Exception as e:  # JWKS fetch / network failures
+        logger.warning("JWT verification error: %s", e)
+        raise HTTPException(status_code=401, detail="Invalid token")
 
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.warning("Token verification failed: %s", e)
-        raise HTTPException(status_code=401, detail="Unauthorized")
+    if not payload.get("sub"):
+        raise HTTPException(status_code=401, detail="Invalid token")
+    return payload
 
 
 def get_current_user(request: Request) -> str:
-    """FastAPI dependency: verify the user's JWT from the Authorization header.
+    """FastAPI dependency: return the verified user id (JWT `sub`).
 
-    Expects: Authorization: Bearer <jwt>
-    Returns: user_id (UUID string) from the token payload.
-    Raises: HTTPException(401) if missing/invalid.
+    - With a Bearer token: verify via Supabase JWKS.
+    - Without a token: in local development (ENVIRONMENT != production) and
+      when Supabase is not configured, fall back to a fixed local user id so
+      the app can be exercised locally. In production a token is mandatory.
     """
     auth_header = request.headers.get("Authorization", "")
-    if not auth_header.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Unauthorized")
+    if auth_header.startswith("Bearer "):
+        token = auth_header[len("Bearer "):].strip()
+        if not token:
+            raise HTTPException(status_code=401, detail="Unauthorized")
+        payload = _verify_token(token)
+        user_id = str(payload["sub"])
+        logger.info("User authenticated: %s", user_id)
+        return user_id
 
-    token = auth_header[len("Bearer "):].strip()
+    if not _jwks_url() and _demo_mode_allowed():
+        return "local-dev-user"
 
-    # --- Configuration ---
-    # These should be set once at app startup, typically in main.py lifespan.
-    # For now we read from env so the module can be imported without crashing.
-    import os
-    jwks_url = os.environ.get("SUPABASE_JWKS_URL")
-    if not jwks_url:
-        # Derive from the project ref: https://<ref>.supabase.co/v1/jwks.json
-        project_ref = os.environ.get("SUPABASE_PROJECT_REF", "")
-        if project_ref:
-            jwks_url = f"https://{project_ref}.supabase.co/v1/jwks.json"
-        else:
-            raise RuntimeError("SUPABASE_JWKS_URL or SUPABASE_PROJECT_REF not set")
-
-    payload = _verify_token(token, jwks_url)
-
-    # Expected claims
-    if payload.get("aud") != "anonymous" and payload.get("aud") != "public":
-        # Accept if aud matches expected, otherwise reject
-        logger.warning("Unexpected aud claim: %s", payload.get("aud"))
-
-    sub = payload.get("sub")
-    if not sub:
-        raise HTTPException(status_code=401, detail="Unauthorized")
-
-    # supabase 'sub' is the user UUID
-    user_id = str(sub)
-    logger.info("User authenticated: %s", user_id)
-    return user_id
+    raise HTTPException(status_code=401, detail="Unauthorized")

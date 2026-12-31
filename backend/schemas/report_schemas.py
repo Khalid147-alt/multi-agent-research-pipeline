@@ -1,16 +1,10 @@
-"""
-Pydantic schemas for validating LLM agent output.
+"""Pydantic schemas for validating LLM agent output.
 
-These schemas ensure that model output conforms to expected structures
-before it's stored or rendered. They prevent prompt injection, HTML
-execution, and other LLM01 (2024) class vulnerabilities.
-
-Usage:
-    from schemas.report_schemas import ReportContent, SectionData
-    data = ReportContent.parse_raw(model_output)
-    if data.errors():
-        # Invalid output — reject and retry or use fallback
-        logger.warning("LLM output failed schema validation: %s", data.errors())
+Validates the Writer's markdown report before it is stored or rendered:
+- structural checks (sections + sources present)
+- no executable HTML / <script>
+- sources must be real http(s) URLs, never example.com
+- optional allowlist enforcement (URLs must have come from the research tool)
 """
 
 from __future__ import annotations
@@ -18,68 +12,62 @@ from __future__ import annotations
 import re
 from typing import List, Optional
 
-from pydantic import BaseModel, Field, validator, root_validator
+from pydantic import BaseModel, Field, field_validator
+
+_DANGEROUS_TAG_RE = re.compile(
+    r"<(script|embed|object|iframe|frame|form|style)\b[^>]*>", re.IGNORECASE
+)
+_ANY_TAG_RE = re.compile(r"<[^>]+>")
 
 
 class SectionData(BaseModel):
     """Schema for a single report section."""
 
     title: str = Field(..., min_length=1, max_length=200)
-    body: str = Field(..., min_length=0)
-    confidence: int = Field(..., ge=0, le=100)
+    body: str = Field(default="")
+    confidence: Optional[int] = Field(default=None, ge=0, le=100)
 
-    @validator("title")
-    def no_html_in_title(cls, v: str) -> str:
-        """Strip any HTML tags from the section title."""
-        return re.sub(r"<[^>]+>", "", v)
+    @field_validator("title")
+    @classmethod
+    def clean_title(cls, v: str) -> str:
+        return _ANY_TAG_RE.sub("", v).strip()
 
-    @validator("body")
-    def no_html_in_body(cls, v: str) -> str:
-        """Reject body containing HTML tags — the backend parser handles markdown only."""
-        if re.search(r"<[^>]+>", v):
-            raise ValueError("Body must not contain HTML tags.")
+    @field_validator("body")
+    @classmethod
+    def no_executable_html(cls, v: str) -> str:
+        if _DANGEROUS_TAG_RE.search(v):
+            raise ValueError("Body must not contain executable HTML tags.")
         return v
 
 
 class ReportContent(BaseModel):
-    """Schema for the full report content parsed from the Writer agent."""
+    """Validated representation of the full report."""
 
     markdown: str = Field(..., min_length=1)
     sections: List[SectionData]
-    sources: List[str]  # URLs — must be from the allowlist, no example.com
-    confidence_json: dict  # {section_index: confidence_int}
+    sources: List[str]
+    confidence_json: dict
 
-    @root_validator
-    def validate_sources_no_example(cls, values):
-        """Reject any source that is example.com or otherwise suspicious."""
-        sources: List[str] = values.get("sources", [])
-        for url in sources:
-            normalized = url.lower().rstrip("/")
-            if "example.com" in normalized:
+    @field_validator("sources")
+    @classmethod
+    def validate_sources(cls, urls: List[str]) -> List[str]:
+        out: List[str] = []
+        for url in urls:
+            u = (url or "").strip()
+            if not u.lower().startswith(("http://", "https://")):
+                raise ValueError(f"URL must use http/https: {url}")
+            if "example.com" in u.lower():
                 raise ValueError(
                     f"Invalid source URL: {url}. "
                     "Only real URLs from the research allowlist are permitted."
                 )
-        return values
+            out.append(u)
+        return out
 
-    @root_validator
-    def validate_sources_match_allowlist(cls, values):
-        """Cross-check sources against the session's allowlist.
-
-        In a real deployment, the caller would pass the allowlist;
-        here we at minimum reject example.com and non-http(s) URLs.
-        """
-        sources: List[str] = values.get("sources", [])
-        for url in sources:
-            if not url.lower().startswith(("http://", "https://")):
-                raise ValueError(f"URL must use http/https: {url}")
-        return values
-
-    @validator("markdown")
+    @field_validator("markdown")
+    @classmethod
     def markdown_no_executable_html(cls, v: str) -> str:
-        """Reject markdown that contains script tags or executable HTML."""
-        # Allow common markdown, reject <script>, <embed>, <object>, etc.
-        dangerous = re.findall(r"<(script|embed|object|iframe|frame|form)[^>]*>", v, re.IGNORECASE)
+        dangerous = _DANGEROUS_TAG_RE.findall(v)
         if dangerous:
             raise ValueError(f"Markdown contains dangerous tag(s): {dangerous}")
         return v
@@ -94,23 +82,57 @@ class ReportValidationError(Exception):
         super().__init__(f"LLM output validation failed: {errors}")
 
 
-def validate_report_markdown(markdown: str, allowed_urls: List[str] | None = None) -> ReportContent:
-    """Validate and parse the full report markdown.
+def validate_report_markdown(
+    markdown: str, allowed_urls: Optional[List[str]] = None
+) -> ReportContent:
+    """Validate and parse the Writer's markdown report.
 
     Args:
-        markdown: The raw markdown string from the Writer agent.
-        allowed_urls: Optional list of URLs that are permitted (from the source allowlist).
-
-    Returns:
-        ReportContent instance if valid.
+        markdown: Raw markdown from the Writer agent.
+        allowed_urls: Optional allowlist of URLs collected from research tools.
+            When provided every source in the report must be in this list.
 
     Raises:
-        ReportValidationError: If the output fails any schema check.
+        ReportValidationError: if the output fails any schema check.
     """
+    from api.report_parser import extract_sources, parse_sections
+
     try:
-        data = ReportContent.parse_raw(markdown)
-        return data
-    except Exception as e:
-        raise ReportValidationError(
-            errors=[str(e)], raw_output=markdown
+        markdown = markdown or ""
+        parsed = parse_sections(markdown)
+        sources = extract_sources(markdown)
+
+        if not parsed:
+            raise ValueError("Report has no '## Section' headings.")
+        if not sources:
+            raise ValueError("Report has no numbered '## Sources' list.")
+
+        sections = [
+            SectionData(title=s.title, body=s.body, confidence=s.confidence)
+            for s in parsed
+            if s.title.strip().lower() != "sources"
+        ]
+        if not sections:
+            raise ValueError("Report has no content sections.")
+
+        if allowed_urls is not None:
+            allowed = {u.strip().rstrip("/") for u in allowed_urls}
+            for url in sources:
+                if url.strip().rstrip("/") not in allowed:
+                    raise ValueError(f"Source URL not in allowlist: {url}")
+
+        return ReportContent(
+            markdown=markdown,
+            sections=sections,
+            sources=sources,
+            confidence_json={
+                str(i): section.confidence
+                for i, section in enumerate(sections)
+                if section.confidence is not None
+            },
         )
+    except ReportValidationError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        errors = list(e.errors()) if hasattr(e, "errors") and callable(getattr(e, "errors")) else [str(e)]
+        raise ReportValidationError(errors=errors, raw_output=markdown)

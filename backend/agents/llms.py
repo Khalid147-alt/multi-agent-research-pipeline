@@ -46,7 +46,14 @@ def _build_llm(temperature: float) -> LLM:
         if not s.groq_api_key and s.gemini_api_key:
             # Configured for Groq but no key — degrade gracefully rather than crash.
             return _gemini_llm(temperature)
-        return _groq_llm(temperature)
+        try:
+            return _groq_llm(temperature)
+        except Exception:
+            # crewai has no native Groq provider without LiteLLM; fall back to
+            # Gemini when a Gemini key is available.
+            if s.gemini_api_key:
+                return _gemini_llm(temperature)
+            raise
 
     if provider == "gemini":
         return _gemini_llm(temperature)

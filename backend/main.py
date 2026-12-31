@@ -4,6 +4,10 @@ import os
 import sys
 from contextlib import asynccontextmanager
 
+# Disable CrewAI tracing by default: it otherwise prints an interactive
+# first-run consent prompt that blocks API workers for up to 20 seconds.
+os.environ.setdefault("CREWAI_TRACING_ENABLED", "false")
+
 for _stream in (sys.stdout, sys.stderr):
     try:
         _stream.reconfigure(encoding="utf-8", errors="replace")
@@ -12,26 +16,80 @@ for _stream in (sys.stdout, sys.stderr):
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
-from slowapi import Limiter, _rate_limit_exceeded_handler
+
+import os as _os
+
+
+def _flag(name: str) -> bool:
+    return _os.environ.get(name, "false").lower() in {"1", "true", "yes"}
+
+
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
-from slowapi.util import get_remote_address
 from starlette.middleware.base import BaseHTTPMiddleware
+from fastapi.responses import JSONResponse
+
+from rate_limit import limiter
 
 from api.health import router as health_router
 from api.research import router as research_router
 from api.websocket import router as ws_router
+from auth import _init_jwks
 from config import get_settings
 from db.adapter import USE_SQLITE, close_db_pool, init_db_pool, init_schema
-from auth import get_current_user, _init_jwks, _get_jwks
 
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s | %(message)s")
 logger = logging.getLogger("main")
 
 
-# ---- rate limiter ----------------------------------------------------------
+_DEFAULT_ORIGINS = (
+    "https://research-pipeline-eta.vercel.app,"
+    "http://localhost:5173,"
+    "http://127.0.0.1:5173"
+)
 
-limiter = Limiter(key_func=get_remote_address, default_limits=[])
+
+def _allowed_origins() -> list[str]:
+    raw = (
+        get_settings().allowed_origins
+        or os.environ.get("ALLOWED_ORIGINS", _DEFAULT_ORIGINS)
+    )
+    return [o.strip() for o in raw.split(",") if o.strip()]
+
+
+_PLACEHOLDER_SUBSTRINGS = ("your_", "changeme", "placeholder", "xxxx")
+
+
+def _looks_like_placeholder(value: str) -> bool:
+    v = (value or "").lower()
+    return (not v) or any(s in v for s in _PLACEHOLDER_SUBSTRINGS)
+
+
+async def _gemini_health_check() -> bool:
+    """Validate that a Gemini key is present and usable.
+
+    A live network call is only made when STARTUP_LLM_CHECK=true so local
+    startup is fast and doesn't burn quota. Otherwise we only verify the key
+    is not empty / a placeholder.
+    """
+    s = get_settings()
+    if _looks_like_placeholder(s.gemini_api_key):
+        return False
+    if not _flag("STARTUP_LLM_CHECK"):
+        return True
+    try:
+        from crewai import LLM
+
+        llm = LLM(
+            model=f"gemini/{s.gemini_model}",
+            api_key=s.gemini_api_key,
+            temperature=0,
+        )
+        result = await asyncio.to_thread(llm.call, "Reply with the word OK.")
+        return bool(result)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Gemini health check call failed: %s", e)
+        return False
 
 
 # ---- security-headers middleware -------------------------------------------
@@ -39,7 +97,6 @@ limiter = Limiter(key_func=get_remote_address, default_limits=[])
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         response = await call_next(request)
-        # HSTS is harmless behind HF's HTTPS proxy and matters in prod.
         response.headers.setdefault(
             "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
         )
@@ -48,8 +105,9 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers.setdefault(
             "Referrer-Policy", "strict-origin-when-cross-origin"
         )
-        response.headers.setdefault("Permissions-Policy", "geolocation=(), camera=(), microphone=()")
-        # CSP - strict for this JSON API; no inline script, only same-origin
+        response.headers.setdefault(
+            "Permissions-Policy", "geolocation=(), camera=(), microphone=()"
+        )
         response.headers.setdefault(
             "Content-Security-Policy",
             "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
@@ -73,19 +131,31 @@ async def lifespan(app: FastAPI):
             )
 
     # --- Initialize Supabase JWT verification ---
-    # Read project config from env; must be set in HF Space secrets / Vercel env
-    project_ref = os.environ.get("SUPABASE_PROJECT_REF", "")
-    if project_ref:
-        jwks_url = f"https://{project_ref}.supabase.co/v1/jwks.json"
-        _init_jwks(jwks_url)
-        logger.info("Supabase JWKS initialized for project ref: %s", project_ref)
-    else:
-        logger.warning(
-            "SUPABASE_PROJECT_REF not set — authentication will fall back to "
-            "placeholder check only. Set this env var to enable Supabase JWT auth."
+    jwks_url = settings.supabase_jwks_url
+    if not jwks_url and settings.supabase_project_ref:
+        jwks_url = (
+            f"https://{settings.supabase_project_ref}.supabase.co"
+            "/auth/v1/.well-known/jwks.json"
         )
+    if jwks_url:
+        _init_jwks(jwks_url)
+        logger.info("Supabase JWKS client initialized")
+    else:
+        demo = (
+            settings.environment.lower() != "production"
+            or settings.allow_demo_mode
+        )
+        if demo:
+            logger.warning(
+                "Supabase is not configured (no SUPABASE_PROJECT_REF / SUPABASE_JWKS_URL). "
+                "Running in demo mode under 'local-dev-user'; accounts are disabled."
+            )
+        else:
+            logger.error(
+                "Supabase is not configured and ALLOW_DEMO_MODE is not enabled. "
+                "Authenticated requests will be rejected with 401."
+            )
 
-    # Gemini startup health check — verify the API key is valid before accepting requests
     gemini_ok = await _gemini_health_check()
     if not gemini_ok:
         logger.error(
@@ -95,12 +165,12 @@ async def lifespan(app: FastAPI):
     else:
         logger.info("Gemini API health check passed")
 
-    if USE_SQLITE:
-        await init_schema()
-        logger.info("SQLite schema applied")
-
     await init_db_pool()
     logger.info("DB pool ready")
+
+    await init_schema()
+    logger.info("DB schema ready (%s)", "sqlite" if USE_SQLITE else "postgres")
+
     app.state.recent_sessions = {}
     yield
     await close_db_pool()
@@ -110,7 +180,6 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Research Pipeline", lifespan=lifespan)
 app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(SlowAPIMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 
@@ -122,18 +191,12 @@ app.add_middleware(
     allow_origins=_resolved_origins,
     allow_origin_regex=None,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Content-Type"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["*"],
     max_age=600,
 )
 
 
-# Explicit per-route limits ---------------------------------------------------
-# We attach these via decorator wrappers around the imported routers' endpoints.
-# slowapi's Limiter checks request.state, so we just install rate limits as
-# global rules and let the routers handle the logic.
-
-# Friendlier 429 payload
 @app.exception_handler(RateLimitExceeded)
 async def _custom_rate_limit(request: Request, exc: RateLimitExceeded):
     return JSONResponse(
@@ -147,21 +210,6 @@ async def _custom_rate_limit(request: Request, exc: RateLimitExceeded):
 
 app.include_router(health_router)  # /health — no auth
 
-# All other routes require authentication
-app.include_router(research_router)  # /research, /report, /pdf, /history — requires user
-app.include_router(ws_router)  # /ws/progress — requires user
-
-# Per-route rate limits via app.state.limiter — applied after include_router so
-# we can pull the underlying functions and re-wrap with explicit limits.
-# This is slowapi's idiomatic way to set per-endpoint limits on already-mounted
-# routers when you can't decorate the source.
-
-from api import research as _research_mod  # noqa: E402
-from api import websocket as _ws_mod  # noqa: E402
-
-# Decorate the route handlers after registration. slowapi reads request.state
-# inside the middleware, and the decorator just registers the rule.
-limiter.limit("5/15minutes")(_research_mod.start_research)
-limiter.limit("60/minute")(_research_mod.get_report)
-limiter.limit("60/minute")(_research_mod.get_report_pdf)
-limiter.limit("60/minute")(_research_mod.get_history)
+# All other routes require authentication (see Depends(get_current_user))
+app.include_router(research_router)  # /research, /report, /pdf, /history
+app.include_router(ws_router)  # /api/ticket, /ws/progress

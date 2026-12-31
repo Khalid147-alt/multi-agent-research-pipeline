@@ -1,5 +1,5 @@
 import re
-from datetime import datetime, timedelta
+from datetime import datetime
 from crewai.tools import BaseTool
 from tavily import TavilyClient
 
@@ -15,7 +15,6 @@ class TavilySearchTool(BaseTool):
     def _run(self, query: str) -> str:
         settings = get_settings()
         client = TavilyClient(api_key=settings.tavily_api_key)
-        cutoff = datetime.now() - timedelta(days=547)
 
         results = client.search(
             query=query,
@@ -23,48 +22,41 @@ class TavilySearchTool(BaseTool):
             include_raw_content=True,
         )
 
-        # Recency filter: keep results that mention 2024 or 2025
-        recent_results = []
-        other_results = []
-        for r in results.get("results", []):
-            content = r.get("content", "") or ""
-            title = r.get("title", "") or ""
-            if re.search(r"20[2-5]\d", content + title):
-                recent_results.append(r)
-            else:
-                other_results.append(r)
+        items = results.get("results", []) or []
+        year = datetime.now().year
 
-        all_results = recent_results + other_results
+        def _is_recent(r: dict) -> bool:
+            blob = f"{r.get('title', '')} {r.get('content', '')}"
+            return bool(re.search(rf"\b({year}|{year - 1})\b", blob))
 
-        # If too few recent results, supplement with a wider search
-        if len(recent_results) < 3:
-            wider_query = query + " 2024"
-            wider_results = client.search(
-                query=wider_query,
-                max_results=settings.max_search_results,
-                include_raw_content=True,
-            )
-            for r in wider_results.get("results", []):
-                content = r.get("content", "") or ""
-                title = r.get("title", "") or ""
-                if re.search(r"20[2-5]\d", content + title):
-                    recent_results.append(r)
-                else:
-                    other_results.append(r)
-            all_results = recent_results + other_results
+        recent = [r for r in items if _is_recent(r)]
+        older = [r for r in items if not _is_recent(r)]
 
+        # If too few recent hits, run one supplementary search biased to the
+        # current year and merge (dedupe by URL).
+        if len(recent) < 3:
+            try:
+                wider = client.search(
+                    query=f"{query} {year}",
+                    max_results=settings.max_search_results,
+                    include_raw_content=True,
+                )
+                seen = {r.get("url") for r in recent}
+                for r in wider.get("results", []) or []:
+                    if r.get("url") and r.get("url") not in seen:
+                        seen.add(r.get("url"))
+                        if _is_recent(r):
+                            recent.append(r)
+                        else:
+                            older.append(r)
+            except Exception:
+                pass
+
+        ordered = recent + older
         output = []
-        for r in all_results[: settings.max_search_results]:
+        for r in ordered[: settings.max_search_results]:
             output.append(
-                f"SOURCE: {r['url']}\nTITLE: {r['title']}\n"
+                f"SOURCE: {r.get('url', '')}\nTITLE: {r.get('title', '')}\n"
                 f"CONTENT: {r.get('content', '')[:800]}\n"
             )
-
-        recency_note = ""
-        all_original = results.get("results", [])
-        if len(recent_results) < len([r for r in all_original if r.get("content") or r.get("title")]):
-            recency_note = (
-                "\nNote:部分源较老（非2024/2025），建议在提示词中注明需近年来源。"
-            )
-
-        return "\n---\n".join(output) + recency_note
+        return "\n---\n".join(output)

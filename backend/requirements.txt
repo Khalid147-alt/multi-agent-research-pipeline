@@ -21,4 +21,4 @@ redis>=5.2.0
 websockets>=13.1
 slowapi>=0.1.9
 markdown-it-py>=3.0.0
-supabase>=2.5.0,<3
+pyjwt[crypto]>=2.8.0

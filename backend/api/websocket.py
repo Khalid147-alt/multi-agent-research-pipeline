@@ -45,8 +45,12 @@ def _make_ticket(user_id: str, session_id: str) -> str:
     The ticket is single-use: after consumption, it is deleted.
     """
     import secrets
+
+    now = time.time()
+    for stale in [k for k, v in _tickets.items() if now > v["expiry"]]:
+        _tickets.pop(stale, None)
     ticket = secrets.token_urlsafe(32)  # 256 bits — unguessable
-    expiry = time.time() + _TICKET_TTL
+    expiry = now + _TICKET_TTL
     _tickets[ticket] = {
         "user_id": user_id,
         "session_id": session_id,
@@ -98,7 +102,7 @@ async def get_ticket(
             user_id,
         )
     if not row:
-        raise HTTPException(status_code=403, detail="Session not found or not yours")
+        raise HTTPException(status_code=404, detail="Session not found")
 
     ticket = _make_ticket(user_id, session_id)
     return {"ticket": ticket, "expires_in": _TICKET_TTL}
@@ -124,6 +128,11 @@ async def websocket_progress(ws: WebSocket, session_id: str,
         return
 
     user_id, bound_session_id = result
+
+    # The ticket must be used for the exact session it was issued for.
+    if bound_session_id != session_id:
+        await ws.close(code=4404, reason="Session-ticket mismatch")
+        return
 
     # Additional safety: ensure the bound session actually belongs to this user
     # (defense in depth — the ticket should already guarantee this, but check anyway)

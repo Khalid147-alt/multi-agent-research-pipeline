@@ -1,5 +1,6 @@
 import json
 import logging
+from pathlib import Path
 from typing import Any, Optional
 
 try:
@@ -52,4 +53,9 @@ def get_pool() -> Any:
 
 
 async def init_schema():
-    return None
+    schema_path = Path(__file__).parent / "schema.sql"
+    schema = schema_path.read_text(encoding="utf-8")
+    pool = get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(schema)
+    logger.info("PostgreSQL schema applied")

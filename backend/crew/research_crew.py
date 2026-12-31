@@ -1,9 +1,7 @@
 import asyncio
 import logging
 import re
-import sys
 from datetime import datetime
-from urllib.parse import urlparse, urlunparse
 
 from crewai import Crew, Process
 
@@ -15,7 +13,6 @@ from crew.callbacks import ProgressListener
 from crew.tasks import build_tasks
 from db.adapter import get_pool
 from ws.manager import manager
-from api.report_parser import extract_sources
 from schemas.report_schemas import validate_report_markdown, ReportValidationError
 
 logger = logging.getLogger(__name__)
@@ -25,94 +22,40 @@ _MAX_RETRIES = 3
 _RETRY_BACKOFF_BASE = 2  # seconds
 
 
-async def _run_crew_with_retries(crew: Crew) -> any:
+async def _run_crew_with_retries(crew: Crew):
     """Run crew.kickoff() with exponential backoff retry on 429/5xx.
     Does NOT retry on 403 or 404."""
+    last_err: Exception | None = None
     for attempt in range(_MAX_RETRIES + 1):
         try:
-            result = await asyncio.to_thread(crew.kickoff)
-            return result
+            return await asyncio.to_thread(crew.kickoff)
         except Exception as e:  # noqa: BLE001
             last_err = e
             err_str = str(e).lower()
             should_retry = False
-            if "429" in err_str or "rate limit" in err_str:
+            if "429" in err_str or "rate limit" in err_str or "quota" in err_str:
                 should_retry = True
-            if re.search(r"5\d{2}", err_str):
+            if re.search(r"\b5\d{2}\b", err_str) or "50" in err_str and "timeout" in err_str:
                 should_retry = True
             if "403" in err_str or "404" in err_str:
                 should_retry = False
             if attempt < _MAX_RETRIES and should_retry:
                 wait = _RETRY_BACKOFF_BASE * (2 ** attempt)
                 logger.warning(
-                    "Crew kickoff attempt %d/%d failed: %s. "
-                    "Retrying in %fs...",
+                    "Crew kickoff attempt %d/%d failed: %s. Retrying in %fs...",
                     attempt + 1,
-                    _MAX_RETRIES,
+                    _MAX_RETRIES + 1,
                     e,
                     wait,
                 )
                 await asyncio.sleep(wait)
                 continue
-            else:
-                logger.error(
-                    "Crew kickoff exhausted after %d attempts. Last error: %s",
-                    _MAX_RETRIES + 1,
-                    e,
-                )
-                raise
-    raise last_err  # type: ignore[unreachable]
+            raise
+    if last_err:
+        raise last_err
 
 
-async def _validate_report_and_extract_allowlist(
-    session_id: str, topic: str, raw_result: str
-) -> tuple[bool, list[str] | None]:
-    """Validate the report against Pydantic schemas and extract the allowlist.
-
-    Returns (is_valid, allowed_urls) where allowed_urls are the URLs from the
-    research output that should be passed to the Writer as the allowlist.
-    """
-    pool = get_pool()
-    try:
-        # Run the schema validation
-        try:
-            validated = validate_report_markdown(raw_result)
-        except ReportValidationError as e:
-            # Schema validation failed — log the errors and fall back to
-            # the text-based validation that already exists in the crew.
-            logger.warning(
-                "Schema validation failed for session %s: %s",
-                session_id,
-                e.errors,
-            )
-            validated = None
-        except Exception as e:
-            logger.warning(
-                "Unexpected error during schema validation for session %s: %s",
-                session_id,
-                e,
-            )
-            validated = None
-
-        # Extract the allowlist from the (possibly validated) report content
-        allowlist = await _extract_allowlist_from_report(raw_result)
-
-        # If schema validation succeeded, we have a strongly-typed model;
-        # otherwise, fall back to the existing text-based checks.
-        if validated is not None:
-            # At this point the report passed Pydantic validation.
-            # The validated.markdown contains the already-validated markdown.
-            # We still need to do the allowlist check downstream, but we can
-            # be confident the basic structure is sound.
-            pass
-
-        return True, allowlist
-    except Exception as e:
-        logger.exception("Report validation failed for session %s", session_id)
-        return False, []
-
-
-async def run_research(session_id: str, topic: str):
+async def run_research(session_id: str, topic: str, user_id: str = ""):
     loop = asyncio.get_running_loop()
     listener = ProgressListener(session_id, manager.broadcast, loop)
 
@@ -132,34 +75,48 @@ async def run_research(session_id: str, topic: str):
 
     try:
         result = await _run_crew_with_retries(crew)
+        content = str(result)
+
+        # Post-crew schema validation (real sources, no HTML, valid sections).
+        try:
+            validated = validate_report_markdown(content)
+            content = validated.markdown
+        except ReportValidationError as e:
+            logger.warning(
+                "Report schema validation failed for session %s: %s",
+                session_id,
+                e.errors,
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(
+                "Unexpected validation error for session %s: %s", session_id, e
+            )
 
         pool = get_pool()
         async with pool.acquire() as conn:
             await conn.execute(
-                "INSERT INTO reports (session_id, topic, content, created_at) "
-                "VALUES ($1, $2, $3, $4)",
+                "INSERT INTO reports (session_id, user_id, topic, content, created_at) "
+                "VALUES ($1, $2, $3, $4, $5)",
                 session_id,
+                user_id,
                 topic,
-                str(result),
+                content,
                 datetime.now().isoformat(),
             )
             await conn.execute(
-                "UPDATE sessions SET status='complete' WHERE id=$1",
+                "UPDATE research_sessions SET status='complete' WHERE id=$1",
                 session_id,
             )
-
-        # --- Post-crew validation (schema + allowlist) ---
-        allowlist = await _validate_report_and_extract_allowlist(
-            session_id, topic, str(result)
-        )
-        if allowlist is not None:
-            valid = await _validate_and_retry_writer(session_id, topic, allowlist or [])
-            if not valid:
-                # Already marked as failed inside _validate_and_retry_writer
-                pass
-        else:
-            # No sources found in the report; mark as complete but with empty sources
-            pass
+            try:
+                await conn.execute(
+                    "INSERT INTO audit_log (user_id, action, session_id) "
+                    "VALUES ($1, $2, $3)",
+                    user_id,
+                    "research_complete",
+                    session_id,
+                )
+            except Exception:
+                logger.exception("Audit log insert failed (non-fatal)")
 
         await manager.broadcast(
             session_id,
@@ -172,13 +129,13 @@ async def run_research(session_id: str, topic: str):
 
     except Exception as e:
         logger.exception("run_research failed for session %s", session_id)
-        # Store error message in DB so it can be returned by /report/{session_id}
         try:
             pool = get_pool()
             async with pool.acquire() as conn:
                 await conn.execute(
-                    "UPDATE sessions SET status='failed', error_message=$1 WHERE id=$2",
-                    str(e)[:200],  # truncate to 200 chars
+                    "UPDATE research_sessions SET status='failed', error_message=$1 "
+                    "WHERE id=$2",
+                    str(e)[:200],
                     session_id,
                 )
         except Exception:
