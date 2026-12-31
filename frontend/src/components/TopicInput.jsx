@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react"
-import { motion } from "framer-motion"
 
 const EXAMPLES = [
   "AI impact on software engineering jobs 2025",
@@ -9,7 +8,7 @@ const EXAMPLES = [
   "Economic effects of remote work post-2020",
 ]
 
-export default function TopicInput({ onSubmit, disabled, onFocus }) {
+export default function TopicInput({ onSubmit, disabled }) {
   const [value, setValue] = useState("")
   const [placeholderIdx, setPlaceholderIdx] = useState(0)
 
@@ -20,50 +19,50 @@ export default function TopicInput({ onSubmit, disabled, onFocus }) {
     return () => clearInterval(t)
   }, [])
 
+  const trimmed = value.trim()
+  const tooShort = value.length > 0 && trimmed.length < 5
+
   const handle = (e) => {
     e.preventDefault()
-    if (!value.trim() || disabled) return
-    onSubmit(value.trim())
+    if (disabled || trimmed.length < 5) return
+    onSubmit(trimmed)
   }
 
   return (
-    <form onSubmit={handle} className="w-full">
-      <div className="flex flex-col sm:relative gap-2 sm:gap-0">
+    <form onSubmit={handle} className="w-full" noValidate>
+      <label htmlFor="topic-input" className="sr-only">
+        Research topic
+      </label>
+      <div className="flex flex-col gap-2 sm:flex-row">
         <input
+          id="topic-input"
           type="text"
           value={value}
           onChange={(e) => setValue(e.target.value)}
-          placeholder={`e.g. ${EXAMPLES[placeholderIdx]}`
-            // Show validation when blurred and too short
-          }
+          placeholder={`e.g. ${EXAMPLES[placeholderIdx]}`}
           disabled={disabled}
           maxLength={300}
-          className="w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-lg px-4 sm:px-6 py-4 sm:py-5 text-base sm:text-lg
-                     placeholder-muted focus:outline-none focus:ring-2 focus:ring-[var(--color-accent)]
-                     disabled:opacity-50 transition sm:pr-36"
+          aria-invalid={tooShort}
+          aria-describedby="topic-help"
+          className="w-full min-h-[44px] rounded-lg border border-edge bg-panel px-4 py-3 text-base text-ink placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-accent disabled:opacity-50"
         />
-        <motion.button
+        <button
           type="submit"
-          disabled={disabled || !value.trim()}
-          whileHover={{ scale: 1.02 }}
-          whileTap={{ scale: 0.98 }}
-          className="sm:absolute sm:right-2 sm:top-1/2 sm:-translate-y-1/2
-                     bg-[var(--color-accent)] hover:bg-[var(--color-accent)]/90
-                     disabled:bg-[var(--color-edge)] disabled:cursor-not-allowed
-                     px-5 py-3 sm:py-2.5 rounded-lg font-medium transition min-h-[44px]"
-          >
-            Research →
-          </motion.button>
-        </div>
-        {/* Validation message shown when field has been interacted with and too short */}
-        {value.length > 0 && value.length < 5 && (
-          <p className="text-xs text-[var(--color-low)] mt-1">
-            Please enter at least 5 characters.
-          </p>
-        )}
-        <p className="text-xs text-muted mt-2">
-          4 AI agents will search, analyze, fact-check, and write a cited report.
-        </p>
+          disabled={disabled || trimmed.length < 5}
+          className="min-h-[44px] rounded-lg bg-accent px-5 py-3 font-medium text-white transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          Research
+        </button>
+      </div>
+      <p
+        id="topic-help"
+        role={tooShort ? "alert" : undefined}
+        className={`mt-2 text-xs ${tooShort ? "text-low" : "text-muted"}`}
+      >
+        {tooShort
+          ? "Please enter at least 5 characters."
+          : "4 AI agents will search, analyze, fact-check, and write a cited report."}
+      </p>
     </form>
   )
 }

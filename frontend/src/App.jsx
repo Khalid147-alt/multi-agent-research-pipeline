@@ -1,138 +1,155 @@
-import { useMemo, useState } from "react"
-import { Routes, Route, useNavigate } from "react-router-dom"
+import { useEffect, useState } from "react"
+import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom"
 import { Helmet } from "react-helmet-async"
-import { motion, AnimatePresence } from "framer-motion"
-import TopicInput from "./components/TopicInput.jsx"
+
 import { useResearch } from "./hooks/useResearch.js"
-import { metaFor } from "./lib/seo.js"
+import { supabase, supabaseConfigured } from "./lib/supabase.js"
+import { getHistory } from "./lib/api.js"
+import TopicInput from "./components/TopicInput.jsx"
+import HistorySidebar from "./components/HistorySidebar.jsx"
+import ReportViewer from "./components/ReportViewer.jsx"
+import ReportPage from "./pages/ReportPage.jsx"
 
-// Vertical timeline replaces the four agent cards
-const ProgressTimeline = ({ events, state }) => {
-  // Group events by stage
-  const stages = ["Researching", "Analyzing", "Fact-checking", "Writing"]
-  const stageOrder = { Researcher: 0, Analyst: 1, FactChecker: 2, Writer: 3 }
+const STAGES = [
+  { key: "Researcher", label: "Researching" },
+  { key: "Analyst", label: "Analyzing" },
+  { key: "Fact Checker", label: "Fact-checking" },
+  { key: "Writer", label: "Writing" },
+]
 
-  // Calculate progress percentage from events
-  const completedStages = events
-    .filter((e) => e.type === "agent_finish")
-    .sort((a, b) => (stageOrder[a.agent] || 0) - (stageOrder[b.agent] || 0))
-    .length
+const EXAMPLE_TOPICS = [
+  "AI impact on software engineering jobs 2025",
+  "Latest breakthroughs in fusion energy research",
+  "Effectiveness of intermittent fasting for metabolic health",
+]
 
-  const percent = Math.round((completedStages / 4) * 100)
+function hostOf(url) {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "")
+  } catch {
+    return url
+  }
+}
+
+function ProgressTimeline({ events, state }) {
+  const current = STAGES.find((stage) => {
+    const evs = events.filter((e) => e.agent === stage.key)
+    return evs.length > 0 && !evs.some((e) => e.type === "agent_finish")
+  })
 
   return (
-    <div className="space-y-2">
-      {stages.map((stage, i) => {
-        const stageEvents = events.filter(
-          (e) => (e.agent || "").includes(stage.replace("ing", "")).toLowerCase()
-        )
-        const finished = stageEvents.some((e) => e.type === "agent_finish")
-        const active = stageEvents.some((e) => e.type === "agent_start" || e.type === "tool_use")
-
-        return (
-          <div
-            key={i}
-            className="
-              flex items-baseline gap-2 py-1 border-b border-border last:border-0
-              bg-[var(--color-surface)] text-[var(--color-ink)] last:mb-0
-            "
-          >
-            <span
-              className="
-                w-1 h-1/2 rounded-full bg-[var(--color-accent)]
-                shrink-0 transition-colors Duration 200
-                group/indicator:opacity-0 group/indicator:hover:opacity-100
-              "
-            />
-            <span className="text-xs font-medium capitalize">
-              {stage}
-            </span>
-            <span className="text-[var(--color-muted)] text-opacity-60">
-              {finished ? "✓" : active ? "●" : "○"}
-            </span>
-            {finished && (
-              <span className="text-[var(--color-high)] text-xs">
-                {(events.filter((e) => e.agent?.includes(stage.replace("ing", "")) && e.type === "agent_finish")
-                    .at(0)?.preview || "--")
-                    .substring(0, 20)}
-                </span>
-            )}
-          </div>
-        )
-      })}
-      <div className="text-[var(--color-muted)] text-xs">
-        {percent}% complete
-      </div>
+    <div aria-live="polite">
+      <p className="sr-only">
+        {state === "complete"
+          ? "Research complete"
+          : current
+            ? `${current.label} in progress`
+            : "Waiting for agents"}
+      </p>
+      <ol className="space-y-2">
+        {STAGES.map((stage) => {
+          const evs = events.filter((e) => e.agent === stage.key)
+          const done = evs.some((e) => e.type === "agent_finish")
+          const active = state === "running" && !done && evs.length > 0
+          const latest = evs.find((e) => e.preview || e.task || e.tool)
+          const line = latest ? latest.preview || latest.task || latest.tool : null
+          const statusText = done ? "Done" : active ? "In progress" : "Waiting"
+          return (
+            <li key={stage.key} className="flex items-start gap-3">
+              <span
+                aria-hidden="true"
+                className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${
+                  done ? "bg-ok" : active ? "animate-pulse bg-accent" : "bg-edge"
+                }`}
+              />
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`text-sm font-medium ${
+                      done || active ? "text-ink" : "text-muted"
+                    }`}
+                  >
+                    {stage.label}
+                  </span>
+                  <span className="text-xs text-muted">{statusText}</span>
+                </div>
+                {active && line && (
+                  <p className="truncate text-xs text-muted">{String(line).slice(0, 140)}</p>
+                )}
+              </div>
+            </li>
+          )
+        })}
+      </ol>
     </div>
   )
 }
 
-// Empty state with 3 example topics
-const EmptyState = () => (
-  <div className="bg-[var(--color-surface)] border border-border rounded-lg p-8 text-center text-[var(--color-muted)]">
-    <h3 className="text-[var(--color-ink)] font-medium mb-2">Start a research project</h3>
-    <p className="mb-6">
-      Enter a topic (5+ characters) to begin. Our four agents will research, analyze, fact-check,
-      and write a cited report with per-section confidence scores.
-    </p>
-    <div className="space-y-3">
-      {["AI impact on jobs", "Fusion energy breakthroughs", "Intermittent fasting health effects"].map(
-        (topic, i) => (
+function EmptyExamples({ onPick, disabled }) {
+  return (
+    <section
+      aria-label="Example topics"
+      className="rounded-lg border border-edge bg-panel p-5"
+    >
+      <h3 className="mb-3 text-sm font-medium text-muted">Or try an example</h3>
+      <div className="flex flex-col gap-2">
+        {EXAMPLE_TOPICS.map((t) => (
           <button
-            key={i}
-            onClick={() => {
-              // TODO: call startResearch(topic) — passed via context in real usage
-              console.log("Would start research with topic:", topic)
-            }}
-            className="
-              w-full justify-center rounded-lg border border-border hover:bg-[var(--color-accent)]/10
-              px-4 py-2 text-sm font-medium text-[var(--color-accent)] transition-colors
-            "
+            key={t}
+            type="button"
+            disabled={disabled}
+            onClick={() => onPick(t)}
+            className="min-h-[44px] rounded-lg border border-edge px-4 py-2 text-left text-sm text-accent hover:bg-surface2 disabled:opacity-40"
           >
-            {topic}
+            {t}
           </button>
-        )
-      )}
-    </div>
-  </div>
+        ))}
+      </div>
+    </section>
+  )
 }
 
-// Account button — shows when user is authenticated
-const AccountButton = ({ user, onLogout }) => (
-  <button
-    aria-label="Account menu"
-    className="
-      relative inline-flex items-center rounded-full
-      bg-[var(--color-surface)] border border-border px-3 py-1.5 text-sm font-medium text-[var(--color-ink)]
-      hover:bg-[var(--color-surface-dark)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]
-    "
-  >
-    <span className="flex items-center gap-2">
-      <svg
-        width="16"
-        height="16"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        className="group-hover:text-[var(--color-accent)]"
-      >
-        <circle cx="12" cy="12" r="10" />
-        <path d="M8 14s1.5 2 4 2 4-2 4-2" />
-        <line x1="9" y1="9" x2=15" y2="9" />
-        <line x1="12" y1="15" x2="12" y2="3" />
-      </svg>
-      <span>{user?.email?.split("@")[0] || "Khalid"}</span>
-    </span>
-  </button>
-)
+function EvidencePanel({ report }) {
+  const sources = report?.sources || []
+  return (
+    <aside
+      aria-label="Evidence"
+      className="h-fit rounded-lg border border-edge bg-panel p-4 lg:sticky lg:top-4"
+    >
+      <h2 className="mb-3 text-xs font-medium uppercase tracking-wider text-muted">
+        Evidence
+      </h2>
+      {sources.length === 0 ? (
+        <p className="text-sm text-muted">
+          Sources will appear here once a report is ready.
+        </p>
+      ) : (
+        <ol className="space-y-2">
+          {sources.map((url, i) => (
+            <li key={`${url}-${i}`}>
+              <a
+                href={url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-start gap-2 rounded-lg p-1.5 text-sm hover:bg-surface2"
+              >
+                <span className="mt-0.5 font-mono text-xs text-muted">{i + 1}</span>
+                <span className="min-w-0">
+                  <span className="block truncate font-medium text-ink">{hostOf(url)}</span>
+                  <span className="block truncate text-xs text-muted">{url}</span>
+                </span>
+              </a>
+            </li>
+          ))}
+        </ol>
+      )}
+    </aside>
+  )
+}
 
-// ====================================================
-// HomePage — redesigned with 3-column layout, timeline, etc.
-// ====================================================
 function HomePage() {
+  const navigate = useNavigate()
+  const location = useLocation()
   const {
     state,
     events,
@@ -143,16 +160,31 @@ function HomePage() {
     errorMsg,
     user,
     isAuthenticated,
+    authLoading,
     startResearch,
-    cancel,
     reset,
   } = useResearch()
+  const [historyRefresh, setHistoryRefresh] = useState(0)
 
-  // Compact: show account button only when authed
-  const showAccount = isAuthenticated && user
+  useEffect(() => {
+    if (state === "complete") setHistoryRefresh((k) => k + 1)
+  }, [state])
+
+  if (supabaseConfigured && authLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center text-muted">
+        Loading…
+      </div>
+    )
+  }
+  if (supabaseConfigured && !isAuthenticated) {
+    return <Navigate to="/login" state={{ from: location }} replace />
+  }
+
+  const running = state === "running"
 
   return (
-    <div className="min-h-screen bg-background text-[var(--color-text)]">
+    <div className="min-h-screen bg-bg text-ink">
       <Helmet>
         <title>Research Pipeline</title>
         <meta
@@ -161,326 +193,422 @@ function HomePage() {
         />
       </Helmet>
 
-      <header className="border-b border-border bg-[var(--color-surface)]/80 backdrop-blur-sm sticky top-0 z-30">
-        <div className="max-w-[1400px] mx-auto px-4 sm:px-6 py-3 flex items-center justify-between">
+      <header className="sticky top-0 z-30 border-b border-edge bg-panel/80 backdrop-blur">
+        <div className="mx-auto flex max-w-[1400px] items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <div className="flex items-center gap-3">
-            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">
-              Research <span className="accent-color">Pipeline</span>
+            <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
+              Research <span className="text-accent">Pipeline</span>
             </h1>
-            {showAccount && (
-              <AccountButton user={user} onLogout={reset} />
+            {!supabaseConfigured && (
+              <span className="hidden rounded-full border border-edge px-2 py-0.5 text-[11px] text-muted sm:inline">
+                Local dev mode
+              </span>
             )}
           </div>
-
-          {/* Mobile-only search/NEW button */}
-          {window.innerWidth < 1024 ? (
-            <div className="flex items-center gap-2">
-              <TopicInput onSubmit={startResearch} disabled={state === "running"} />
+          <div className="flex items-center gap-2">
+            {state !== "idle" && (
               <button
+                type="button"
                 onClick={reset}
-                className="hidden sm:inline-flex items-center rounded-lg border border-border px-3 py-1.5 text-sm font-medium text-[var(--color-ink)] hover:bg-[var(--color-surface-dark)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]"
+                className="min-h-[44px] rounded-lg border border-edge px-3 py-2 text-sm font-medium hover:bg-surface2"
               >
                 New research
               </button>
-            </div>
-          ) : null}
+            )}
+            {user ? (
+              <Link
+                to="/account"
+                className="inline-flex min-h-[44px] items-center rounded-full border border-edge px-3 py-2 text-sm font-medium hover:bg-surface2"
+              >
+                {user.email?.split("@")[0] || "Account"}
+              </Link>
+            ) : (
+              <>
+                <Link
+                  to="/login"
+                  className="inline-flex min-h-[44px] items-center rounded-lg px-3 py-2 text-sm text-muted hover:text-ink"
+                >
+                  Sign in
+                </Link>
+                <Link
+                  to="/signup"
+                  className="inline-flex min-h-[44px] items-center rounded-lg border border-edge px-3 py-2 text-sm font-medium hover:bg-surface2"
+                >
+                  Sign up
+                </Link>
+              </>
+            )}
+          </div>
         </div>
       </header>
 
-      <main className="max-w-[1400px] mx-auto p-4 sm:p-6">
-
-        {/* ========== TOP BAR: actions + error/empty state ========== */}
-        {state === "error" && (
-          <div className="bg-[var(--color-bg)] border border-[var(--color-border)] rounded-lg p-4 mb-6">
-            <p className="text-[var(--color-low)] mb-2">
-              {errorMsg || "An error occurred. Select Retry to try again."}
-            </p>
-            {sessionId && (
-              <button
-                onClick={reset}
-                className="
-                  w-full justify-center rounded-lg border border-[var(--color-accent)] px-4 py-2 text-sm font-medium text-[var(--color-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]
-                >
-                  Retry
-                </button>
-            )}
-          </div>
-        )}
-
-        {state === "idle" && !report && (
-          <EmptyState />
-        )}
-
-        {/* ========== SECTION: Progress + Topic ========== */}
-        {state !== "idle" && (
-          <div className="mb-6 rounded-lg border border-border bg-[var(--color-surface)] p-4">
-            <div className="flex items-center justify-between mb-3">
-              <div>
-                <p className="text-xs uppercase tracking-wider text-[var(--color-muted)]">Researching</p>
-                <p className="font-medium break-words">{topic}</p>
-              </div>
-              <ProgressBar percent={progress} />
-            </div>
-            <ProgressTimeline events={events} state={state} />
-          </div>
-        )}
-
-        {/* ========== THREE-COLUMN LAYOUT ========== */}
-        <div className="grid grid-cols-1 lg:grid-cols-[260px,1fr,280px] gap-6">
-
-          {/* ========== LEFT: History (searchable, grouped by date, rename, delete) ========== */}
-          <div className="lg:col-span-1 space-y-3">
+      <main className="mx-auto max-w-[1400px] px-4 py-6 sm:px-6">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[260px_minmax(0,1fr)_280px]">
+          <div className="order-2 lg:order-1">
             <HistorySidebar
               user={user}
-              onSelect={(id) => {
-                // Navigate to report page
-                // In real implementation: navigate to /report/${id}
-                console.log("View report:", id)
-              }}
-              onDelete={(id) => {
-                // Delete session
-                console.log("Delete session:", id)
-                reset()
-              }}
-              onRename={(id, newTopic) => {
-                // Rename session
-                console.log("Rename session:", id, "to", newTopic)
-              }}
+              activeId={sessionId}
+              onSelect={(id) => navigate(`/report/${id}`)}
+              refreshKey={historyRefresh}
             />
           </div>
 
-          {/* ========== CENTER: The Report ========== */}
-          <div lg:col-span-1 space-y-6>
+          <section className="order-1 min-w-0 space-y-6 lg:order-2">
+            {!supabaseConfigured && (
+              <p className="rounded-lg border border-edge bg-panel p-3 text-xs text-muted">
+                Local development mode — authentication is not configured (set
+                VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY for accounts). Sessions stay
+                on this machine.
+              </p>
+            )}
 
-            {/* When research is in progress, show partial results with skeletons */}
-            {state === "running" && (
-              <div className="prose max-w-none prose-invert">
-                <h2 className="text-[var(--color-ink)] font-medium mb-4">Research in progress</h2>
-                <div class="space-y-3">
-                  {/* Skeleton sections for report body */}
-                  {[...Array(3)].map((_, i) => (
-                    <div
-                      key={i}
-                      className="
-                        rounded-lg bg-[var(--color-surface-dark)] p-3 mb-2
-                        animate-pulse border-border
-                      "
-                    >
-                      <p className="text-[var(--color-muted)] text-sm h-6">
-                        Section content placeholder
-                      </p>
-                    </div>
-                  ))}
-                  {/* Skeleton confidence chart */}
-                  <div className="h-6 bg-[var(--color-surface-dark)] rounded animate-pulse border-border w-full max-w-xs"></div>
+            {state === "idle" && !report && (
+              <>
+                <div className="rounded-lg border border-edge bg-panel p-5">
+                  <h2 className="mb-2 text-xl font-semibold">Start a research project</h2>
+                  <p className="mb-4 text-sm text-muted">
+                    Enter a topic (5+ characters). Four agents will research, analyze,
+                    fact-check, and write a cited report.
+                  </p>
+                  <TopicInput onSubmit={startResearch} disabled={running} />
                 </div>
-                <p className="text-xs text-[var(--color-muted)] mt-2">
-                  Agents are researching <span className="font-medium">{topic}</span>...
-                </p>
+                <EmptyExamples onPick={startResearch} disabled={running} />
+              </>
+            )}
+
+            {state !== "idle" && (
+              <div className="rounded-lg border border-edge bg-panel p-4">
+                <div className="mb-2 flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs uppercase tracking-wider text-muted">
+                      {running ? "Researching" : state === "complete" ? "Complete" : "Stopped"}
+                    </p>
+                    <p className="truncate font-medium">{topic}</p>
+                  </div>
+                  <span className="font-mono text-xs text-muted">
+                    {Math.round(progress)}%
+                  </span>
+                </div>
+                <ProgressTimeline events={events} state={state} />
               </div>
             )}
 
-            {/* When complete, show the ReportViewer */}
+            {state === "running" && (
+              <div className="space-y-3" aria-hidden="true">
+                {[0, 1, 2].map((i) => (
+                  <div
+                    key={i}
+                    className="h-20 animate-pulse rounded-lg border border-edge bg-panel"
+                  />
+                ))}
+              </div>
+            )}
+
+            {state === "error" && (
+              <div role="alert" className="rounded-lg border border-edge bg-panel p-4">
+                <p className="mb-3 text-sm" style={{ color: "var(--color-danger)" }}>
+                  {errorMsg || "Something went wrong."}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => (topic ? startResearch(topic) : reset())}
+                  className="min-h-[44px] rounded-lg border border-edge px-4 py-2 text-sm font-medium hover:bg-surface2"
+                >
+                  {topic ? "Retry" : "Dismiss"}
+                </button>
+              </div>
+            )}
+
             {state === "complete" && report && (
               <ReportViewer
                 report={report}
                 sessionId={sessionId}
-                user={user}
                 isAuthenticated={isAuthenticated}
+                user={user}
               />
             )}
+          </section>
 
-            {/* When error, show friendly error with Retry */}
-            {state === "error" && (
-              <div className="prose prose-invert">
-                <p className="text-[var(--color-low)] mb-4">
-                  {errorMsg || "Research failed. Select Retry to try again."}
-                </p>
-                {sessionId && (
-                  <button
-                    onClick={reset}
-                    className="
-                      w-full justify-center rounded-lg border-[var(--color-accent)] px-4 py-2 text-sm font-medium text-[var(--color-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]
-                    >
-                      Retry
-                    </button>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* ========== RIGHT: Evidence panel — sources with hover cards ========== */}
-          <div lg:col-span-1 space-y-3">
-            {/* Only show when we have a report with sources */}
-            {report && report.sources && report.sources.length > 0 && (
-              <div className="rounded-lg bg-[var(--color-surface)] border border-border p-4">
-                <h3 className="text-xs uppercase tracking-wider text-[var(--color-muted)] mb-3">Evidence</h3>
-                <ol className="space-y-1.5 text-sm">
-                  {report.sources.map((url, i) => {
-                    const title = `Source ${i + 1}`
-                    return (
-                      <li
-                        key={url}
-                        className="
-                          hover:bg-[var(--color-accent)]/10 transition-colors
-                          rounded-sm p-2.5 cursor-help
-                        "
-                        onMouseEnter={() => console.log("Show hover card for:", url)}
-                        onMouseLeave={() => console.log("Hide hover card")}
-                        role="button"
-                        tabindex="0"
-                        aria-label={`View source ${title}: ${url}`}
-                        style={{
-                          // In a full implementation, this would be a clickable card
-                          // showing title, domain, date, verification status
-                        }}
-                      >
-                        <div className="flex items-start gap-3">
-                          <div className="w-8 rounded bg-[var(--color-surface-dark)] flex items-center justify-center">
-                            <span className="text-[var(--color-muted)] text-xs">{i + 1}</span>
-                          </div>
-                          <div className="flex-1 min-w-0">
-                            <p className="font-medium truncate">{title}</p>
-                            <p className="text-[var(--color-muted)] text-xs truncate">{url}</p>
-                          </div>
-                        </div>
-                      </li>
-                    )
-                  })}
-                </ol>
-              </div>
-            )}
-
-            {/* No sources yet state */}
-            {!report || (report && (!report.sources || report.sources.length === 0)) && (
-              <p className="text-[var(--color-muted)] text-sm">
-                No sources yet. The report will appear here once the research pipeline completes.
-              </p>
-            )}
+          <div className="order-3">
+            <EvidencePanel report={report} />
           </div>
         </div>
       </main>
 
-      {/* ========== FOOTER ========== */}
-      <footer className="mt-8 text-xs text-[var(--color-muted)] text-center">
-        Built with CrewAI · FastAPI · React. Portfolio project by Khalid Hussain.
-        {/* Show privacy notice when authenticated */}
-        {showAccount && (
-          <span className="ml-2 text-[var(--color-muted)]">
-            • {"Private to you".split("").map((c, i) => (
-              <span key={i} className="opacity-75">
-                {c}
-              </span>
-            )}.}
-          </span>
-        )}
+      <footer className="mt-8 pb-6 text-center text-xs text-muted">
+        Built with CrewAI · FastAPI · React
       </footer>
     </div>
   )
 }
 
-// ====================================================
-// ReportPage — deep-link page
-// ====================================================
-function ReportPage() {
-  const { id } = useParams()
-  const { report, err, loading, user, isAuthenticated } = useResearch()
+const AUTH_TITLES = { login: "Sign in", signup: "Create account", forgot: "Reset password" }
 
-  // Page-level meta
-  const meta = metaFor({
-    title: report?.topic || "Research report",
-    description:
-      report?.topic
-        ? `AI-generated research report on "${report.topic}" — cited, fact-checked, with confidence scores.`
-      : undefined,
-  })
+function AuthPage({ mode }) {
+  const navigate = useNavigate()
+  const location = useLocation()
+  const [email, setEmail] = useState("")
+  const [password, setPassword] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  const [notice, setNotice] = useState(null)
+
+  useEffect(() => {
+    if (!supabase) return
+    supabase.auth.getUser().then(({ data }) => {
+      if (data?.user) navigate("/", { replace: true })
+    })
+  }, [navigate])
+
+  if (!supabaseConfigured) {
+    return (
+      <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center px-4 py-10">
+        <div className="rounded-xl border border-edge bg-panel p-6">
+          <h1 className="mb-2 text-2xl font-semibold">Accounts not configured</h1>
+          <p className="mb-4 text-sm text-muted">
+            This deployment is running in local development mode. Set
+            VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to enable sign-in.
+          </p>
+          <Link to="/" className="text-sm text-accent hover:underline">
+            ← Back to research
+          </Link>
+        </div>
+      </main>
+    )
+  }
+
+  const from = location.state?.from?.pathname || "/"
+
+  const handle = async (e) => {
+    e.preventDefault()
+    setError(null)
+    setNotice(null)
+    setBusy(true)
+    try {
+      if (mode === "login") {
+        const { error } = await supabase.auth.signInWithPassword({ email, password })
+        if (error) throw error
+        navigate(from, { replace: true })
+      } else if (mode === "signup") {
+        const { data, error } = await supabase.auth.signUp({
+          email,
+          password,
+          options: { emailRedirectTo: window.location.origin },
+        })
+        if (error) throw error
+        if (data?.session) navigate("/", { replace: true })
+        else setNotice("Check your email to verify your account, then sign in.")
+      } else {
+        const { error } = await supabase.auth.resetPasswordForEmail(email, {
+          redirectTo: `${window.location.origin}/login`,
+        })
+        if (error) throw error
+        setNotice("If an account exists for that email, a reset link is on its way.")
+      }
+    } catch (err) {
+      setError(err.message || String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   return (
-    <div className="min-h-screen bg-background text-[var(--color-text)]">
+    <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center px-4 py-10">
       <Helmet>
-        <title>{meta.title}</title>
-        <meta
-          name="description"
-          content={meta.description}
-        />
-        <meta property="og:title" content={meta.og.title} />
-        <meta property="og:description" content={meta.og.description} />
-        <meta property="og:type" content={meta.og.type} />
-        <meta property="og:url" content={meta.og.url} />
-        <meta property="og:site_name" content={meta.og.siteName} />
-        <meta name="twitter:card" content={meta.twitter.card} />
-        <meta name="twitter:title" content={meta.twitter.title} />
-        <meta name="twitter:description" content={meta.twitter.description} />
-      </header>
-
-      <header className="border-b border-border bg-[var(--color-surface)]/80 backdrop-blur-sm sticky top-0 z-30">
-        <div className="max-w-[1400px] mx-auto px-4 sm:px-6 py-3 flex items-center justify-between">
-          <Link
-            to="/"
-            className="
-              text-sm text-[var(--color-muted)] hover:text-[var(--color-ink)]
-              border border-border rounded-lg px-3 py-1.5 inline-flex items-center
-            "
-          >
-            ← New research
-          </Link>
-          <span className="text-xs text-[var(--color-muted)] font-mono break-all">
-            /report/{id}
-          </span>
-        </div>
-      </header>
-
-      <main className="max-w-[1400px] mx-auto p-4 sm:p-6">
-
-        {loading && (
-          <div className="prose prose-invert text-center">
-            <p>Loading report…</p>
-          </div>
-        )}
-
-        {err && !loading && (
-          <div className="prose prose-invert">
-            <p className="text-[var(--color-low)]">
-              Couldn't load report: {err}
-              {/* Retry button */}
-              {sessionId && (
-                <button
-                  onClick={() => {
-                    // Reset and re-fetch
-                    console.log("Retry loading report for session:", sessionId)
-                  }}
-                  className="
-                    rounded-lg border-[var(--color-accent)] px-4 py-2 text-sm font-medium text-[var(--color-accent)]
-                    focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]
-                  "
-                >
-                  Retry
-                </button>
-              )}
-            </p>
-          </div>
-        )}
-
-        {!loading && !err && report && (
-          <motion.div
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="prose prose-invert max-w-none"
-          >
-            <ReportViewer
-              report={report}
-              sessionId={id}
-              user={user}
-              isAuthenticated={isAuthenticated}
+        <title>{AUTH_TITLES[mode]} · Research Pipeline</title>
+      </Helmet>
+      <Link to="/" className="mb-8 text-sm text-muted hover:text-ink">
+        ← Research Pipeline
+      </Link>
+      <div className="rounded-xl border border-edge bg-panel p-6">
+        <h1 className="mb-1 text-2xl font-semibold">{AUTH_TITLES[mode]}</h1>
+        <p className="mb-6 text-sm text-muted">
+          Your research sessions are private to you.
+        </p>
+        <form onSubmit={handle} className="space-y-4">
+          <div>
+            <label htmlFor="auth-email" className="mb-1 block text-sm font-medium">
+              Email
+            </label>
+            <input
+              id="auth-email"
+              type="email"
+              autoComplete="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="min-h-[44px] w-full rounded-lg border border-edge bg-bg px-3 py-2 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent"
             />
-          </motion.div>)
-        )}
-      </main>
+          </div>
+          {mode !== "forgot" && (
+            <div>
+              <label htmlFor="auth-password" className="mb-1 block text-sm font-medium">
+                Password
+              </label>
+              <input
+                id="auth-password"
+                type="password"
+                autoComplete={mode === "login" ? "current-password" : "new-password"}
+                required
+                minLength={6}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="min-h-[44px] w-full rounded-lg border border-edge bg-bg px-3 py-2 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent"
+              />
+            </div>
+          )}
+          {error && (
+            <p role="alert" className="text-sm" style={{ color: "var(--color-danger)" }}>
+              {error}
+            </p>
+          )}
+          {notice && (
+            <p role="status" className="text-sm" style={{ color: "var(--color-high)" }}>
+              {notice}
+            </p>
+          )}
+          <button
+            type="submit"
+            disabled={busy}
+            className="min-h-[44px] w-full rounded-lg bg-accent px-4 py-3 font-medium text-white disabled:opacity-50"
+          >
+            {busy ? "Please wait…" : AUTH_TITLES[mode]}
+          </button>
+        </form>
+        <div className="mt-4 space-y-2 text-sm text-muted">
+          {mode === "login" && (
+            <>
+              <p>
+                No account?{" "}
+                <Link to="/signup" state={location.state} className="text-accent hover:underline">
+                  Sign up
+                </Link>
+              </p>
+              <p>
+                <Link to="/forgot" className="text-accent hover:underline">
+                  Forgot password?
+                </Link>
+              </p>
+            </>
+          )}
+          {mode === "signup" && (
+            <p>
+              Already have an account?{" "}
+              <Link to="/login" className="text-accent hover:underline">
+                Sign in
+              </Link>
+            </p>
+          )}
+          {mode === "forgot" && (
+            <p>
+              <Link to="/login" className="text-accent hover:underline">
+                ← Back to sign in
+              </Link>
+            </p>
+          )}
+        </div>
+      </div>
+    </main>
+  )
+}
 
-      <footer className="mt-8 text-[var(--color-muted)] text-center">
-        Built with CrewAI · FastAPI · React. Portfolio project by Khalid Hussain.
-      </footer>
-    </div>
+function AccountPage() {
+  const navigate = useNavigate()
+  const { user, authLoading, logout } = useResearch()
+  const [notice, setNotice] = useState(null)
+
+  if (authLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center text-muted">
+        Loading…
+      </div>
+    )
+  }
+  if (supabaseConfigured && !user) {
+    return <Navigate to="/login" replace />
+  }
+
+  const handleExport = async () => {
+    try {
+      const history = await getHistory()
+      const payload = {
+        exportedAt: new Date().toISOString(),
+        account: user?.email || "local-dev-user",
+        sessions: history,
+      }
+      const blob = new Blob([JSON.stringify(payload, null, 2)], {
+        type: "application/json",
+      })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement("a")
+      a.href = url
+      a.download = "my-research-data.json"
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      URL.revokeObjectURL(url)
+    } catch (e) {
+      setNotice(String(e.message || e))
+    }
+  }
+
+  const handleLogout = async () => {
+    await logout()
+    navigate("/login")
+  }
+
+  return (
+    <main className="mx-auto max-w-2xl px-4 py-10">
+      <Helmet>
+        <title>Account · Research Pipeline</title>
+      </Helmet>
+      <Link to="/" className="mb-8 inline-block text-sm text-muted hover:text-ink">
+        ← Back to research
+      </Link>
+      <div className="rounded-xl border border-edge bg-panel p-6">
+        <h1 className="mb-4 text-2xl font-semibold">Account</h1>
+        <p className="mb-6 text-sm text-muted">
+          Signed in as{" "}
+          <span className="font-medium text-ink">
+            {user?.email || "local development user"}
+          </span>
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={handleExport}
+            className="min-h-[44px] rounded-lg border border-edge px-4 py-2 text-sm font-medium hover:bg-surface2"
+          >
+            Export my data
+          </button>
+          {user && (
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="min-h-[44px] rounded-lg border border-edge px-4 py-2 text-sm font-medium hover:bg-surface2"
+            >
+              Sign out
+            </button>
+          )}
+        </div>
+        {notice && <p className="mt-3 text-sm text-muted">{notice}</p>}
+        <p className="mt-6 text-xs text-muted">
+          To permanently delete your account and all research sessions, contact the
+          site owner from the profile of this project.
+        </p>
+      </div>
+    </main>
+  )
+}
+
+function NotFound() {
+  return (
+    <main className="mx-auto max-w-md px-4 py-20 text-center">
+      <h1 className="mb-2 text-2xl font-semibold">Page not found</h1>
+      <Link to="/" className="text-sm text-accent hover:underline">
+        ← Back to research
+      </Link>
+    </main>
   )
 }
 
@@ -488,7 +616,12 @@ export default function App() {
   return (
     <Routes>
       <Route path="/" element={<HomePage />} />
+      <Route path="/login" element={<AuthPage mode="login" />} />
+      <Route path="/signup" element={<AuthPage mode="signup" />} />
+      <Route path="/forgot" element={<AuthPage mode="forgot" />} />
+      <Route path="/account" element={<AccountPage />} />
       <Route path="/report/:id" element={<ReportPage />} />
+      <Route path="*" element={<NotFound />} />
     </Routes>
   )
 }

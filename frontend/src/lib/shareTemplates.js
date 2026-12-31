@@ -15,10 +15,10 @@ const APP_PITCH =
   "4 AI agents (Researcher, Analyst, Fact-Checker, Writer) collaborate to produce a cited report with confidence scores."
 
 function attribution() {
+  // Never include the account owner's email in share captions.
   const parts = [
     `Built by ${AUTHOR.name}`,
     AUTHOR.linkedin && `LinkedIn: ${AUTHOR.linkedin}`,
-    AUTHOR.email && `Email: ${AUTHOR.email}`,
   ].filter(Boolean)
   return parts.join(" · ")
 }

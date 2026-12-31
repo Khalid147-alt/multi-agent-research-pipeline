@@ -105,8 +105,8 @@ export default function ShareBar({ topic, sessionId }) {
           className="text-accent hover:underline"
         >
           Khalid Hussain
-        </a>{" "}
-        ({AUTHOR.email}).
+        </a>
+        . Captions never include your email address.
       </p>
     </div>
   )
