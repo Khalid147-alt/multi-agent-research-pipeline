@@ -51,3 +51,24 @@ export async function downloadPdf(sessionId) {
   document.body.removeChild(a)
   URL.revokeObjectURL(url)
 }
+
+// NEW: Get a one-time WebSocket ticket for the given session.
+// Requires the user to be authenticated (the browser will include the
+// Supabase session cookie / JWT automatically via the supa client,
+// but the backend verifies it via the Depends(get_current_user) pattern).
+export async function getTicket(sessionId) {
+  const res = await fetch(`${BASE}/api/ticket?sessionId=${sessionId}`, {
+    method: "GET",
+    headers: {
+      // The browser Supabase client sends auth cookies automatically;
+      // no manual Authorization header needed here.
+      // If using a custom JWT, add: Authorization: Bearer <jwt>
+    },
+  })
+  if (!res.ok) {
+    const err = await res.text()
+    throw new Error(`getTicket failed ${res.status}: ${err}`)
+  }
+  const data = await res.json()
+  return data // { ticket, expires_in }
+}

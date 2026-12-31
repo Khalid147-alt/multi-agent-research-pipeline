@@ -1,0 +1,22 @@
+# Gitleaks configuration for secret scanning
+# See: https://github.com/gitleaks/gitleaks
+
+priority: 1
+verbosity: INFO
+
+paths:
+  - ".**"
+  - "!**/.git/**
+  - "!venv/**
+  - "!**.venv/**
+  - "!.git/**
+
+rules:
+  - id: "aws-keys"
+    deny: ["(?i)AKIA[L4W][.A-Z0-9]{16}", "(?i)secret[_-]?key[_-]?[0-9a-zA-Z/+=]{32,}"]
+  - id: "generic-api-key"
+    deny: [".*[\"'][a-zA-Z0-9\\$]{32,}['\"].*"]
+  - id: "generic-password"
+    deny: [".*[\"'][pP]ass[\"'_ ]{0,5}['\"][0-9a-zA-Z/+=]{8,}['\"].*"]
+  - id: "generic-token"
+    deny: [".*[\"'][tT]oken[\"'_ ]{0,5}['\"][0-9a-zA-Z\\-_]{16,}['\"].*"]

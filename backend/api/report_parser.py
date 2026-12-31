@@ -20,12 +20,16 @@ import re
 from dataclasses import dataclass
 from html import escape
 from typing import List, Optional
+from urllib.parse import urlparse, urlunparse
 
 
 _HEADING_RE = re.compile(r"^\s*##\s+(.+?)\s*$")
 _CONF_RE = re.compile(r"^\s*Confidence:\s*(\d{1,3})\s*%\s*$", re.IGNORECASE)
 _SOURCE_RE = re.compile(r"^\s*\d+\.\s*(https?://\S+)\s*$")
 _INLINE_CITE_RE = re.compile(r"\[(\d+)\]")
+_URL_NORMALIZE_RE = re.compile(
+    r"^(?:https?://)?(?:www\d?\.)?(?P<host>[^/]+)(?P<path>[^?#]*)(?:\?(?P<query>[^#]*)?)?(?:#(?P<fragment>.*))?$"
+)
 
 
 @dataclass
@@ -159,6 +163,20 @@ a { color: #1d4ed8; text-decoration: none; }
 .section { page-break-inside: avoid; }
 .footer { color: #94a3b8; font-size: 8pt; margin-top: 22pt; border-top: 1px solid #e5e7eb; padding-top: 6pt; text-align: center; }
 """
+
+
+def _normalize_url(url: str) -> str:
+    """Normalize a URL: strip trailing slash, ensure http/https, lower-case host, remove www."""
+    if not url:
+        return url
+    u = url.strip()
+    if not re.match(r"^https?://", u, re.I):
+        u = "https://" + u
+    u = re.sub(r"^www\d?\.", "", u, re.I)
+    u = re.sub(r"/+$", "", u)
+    parsed = urlparse(u)
+    host = (parsed.hostname or "").lower()
+    return urlunparse((parsed.scheme, host, parsed.path or "", parsed.params, parsed.query, ""))
 
 
 def _bar_color(v: int) -> str:

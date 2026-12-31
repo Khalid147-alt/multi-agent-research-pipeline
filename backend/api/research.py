@@ -3,8 +3,9 @@ import io
 import logging
 import re
 import uuid
+from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Depends
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
@@ -16,6 +17,7 @@ from api.report_parser import (
 )
 from crew.research_crew import run_research
 from db.adapter import USE_SQLITE, get_pool
+from auth import get_current_user
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -41,7 +43,7 @@ class ResearchRequest(BaseModel):
         return v
 
 
-async def _safe_run_research(session_id: str, topic: str):
+async def _safe_run_research(session_id: str, topic: str, user_id: str):
     """Outer safety net — guarantees the session row never stays stuck on
     'running' if the worker dies (cancellation, OOM, unhandled exception)."""
     try:
@@ -52,8 +54,8 @@ async def _safe_run_research(session_id: str, topic: str):
             pool = get_pool()
             async with pool.acquire() as conn:
                 await conn.execute(
-                    "UPDATE sessions SET status='failed' "
-                    "WHERE id=$1 AND status='running'",
+                    "UPDATE research_sessions SET status='failed', error_message=$1 WHERE id=$2",
+                    str(e)[:200],
                     session_id,
                 )
         except Exception:
@@ -61,65 +63,76 @@ async def _safe_run_research(session_id: str, topic: str):
 
 
 @router.post("/research")
-async def start_research(req: ResearchRequest, request: Request):
+async def start_research(req: ResearchRequest, request: Request,
+                         user_id: str = Depends(get_current_user)):
+    """Start a new research session. Requires valid JWT.
+
+    The session is bound to user_id. The user cannot research without auth.
+    """
     session_id = str(uuid.uuid4())
     pool = get_pool()
     async with pool.acquire() as conn:
         await conn.execute(
-            "INSERT INTO sessions (id, topic, status) VALUES ($1, $2, 'running')",
+            "INSERT INTO research_sessions (id, user_id, topic, status) VALUES ($1, $2, $3, 'running')",
             session_id,
+            user_id,
             req.topic,
         )
-    asyncio.create_task(_safe_run_research(session_id, req.topic))
+    asyncio.create_task(_safe_run_research(session_id, req.topic, user_id))
     # Stash on app state so the WebSocket handler can verify the binding.
     request.app.state.recent_sessions = getattr(
         request.app.state, "recent_sessions", {}
     )
     request.app.state.recent_sessions[session_id] = asyncio.get_running_loop().time()
-    return {"session_id": session_id, "status": "started"}
+    return {"session_id": session_id, "status": "started", "user_id": user_id}
 
 
 @router.get("/report/{session_id}")
-async def get_report(session_id: str, request: Request):
+async def get_report(session_id: str, request: Request,
+                     user_id: str = Depends(get_current_user)):
     pool = get_pool()
     async with pool.acquire() as conn:
+        # Fetch report owned by this user; return 404 if not found (not 403)
         row = await conn.fetchrow(
-            "SELECT * FROM reports WHERE session_id=$1", session_id
+            "SELECT * FROM reports WHERE session_id=$1 AND user_id=$2",
+            session_id,
+            user_id,
         )
         if not row:
+            # Report not found — check if session exists but belongs to another user
             sess = await conn.fetchrow(
-                "SELECT topic, status FROM sessions WHERE id=$1", session_id
+                "SELECT user_id FROM research_sessions WHERE id=$1",
+                session_id,
             )
-        else:
-            sess = None
+            if not sess:
+                return {"status": "not_found"}
+            # Session exists but belongs to another user — 404
+            raise HTTPException(status_code=404, detail="Report not found")
 
-    if not row:
-        if not sess:
-            return {"status": "not_found"}
+        content = row["content"] or ""
+        parsed = parse_sections(content)
         return {
-            "status": sess["status"],  # running | failed | complete (no row yet)
-            "topic": sess["topic"],
+            "status": "complete",
+            "topic": row["topic"],
+            "content": content,
+            "parsed_sections": [s.to_dict() for s in parsed],
+            "chart_data": chart_data(parsed),
+            "sources": extract_sources(content),
+            "pdf_path": row.get("pdf_path"),
+            "error": row.get("error_message"),
+            "user_id": user_id,
         }
-
-    content = row["content"] or ""
-    parsed = parse_sections(content)
-    return {
-        "status": "complete",
-        "topic": row["topic"],
-        "content": content,
-        "parsed_sections": [s.to_dict() for s in parsed],
-        "chart_data": chart_data(parsed),
-        "sources": extract_sources(content),
-        "pdf_path": row.get("pdf_path") if isinstance(row, dict) else row["pdf_path"],
-    }
 
 
 @router.get("/report/{session_id}/pdf")
-async def get_report_pdf(session_id: str, request: Request):
+async def get_report_pdf(session_id: str, request: Request,
+                          user_id: str = Depends(get_current_user)):
     pool = get_pool()
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
-            "SELECT topic, content FROM reports WHERE session_id=$1", session_id
+            "SELECT topic, content FROM reports WHERE session_id=$1 AND user_id=$2",
+            session_id,
+            user_id,
         )
     if not row or not row.get("content"):
         raise HTTPException(status_code=404, detail="Report not ready")
@@ -147,20 +160,22 @@ async def get_report_pdf(session_id: str, request: Request):
 # Stuck-session reaper: if a session has been 'running' for >15 min, the
 # worker is gone (HF cold-start kill, OOM, uncaught error). Mark it failed
 # so /history doesn't show stale rows. Runs lazily on every /history fetch.
+# Only the authenticated user's sessions are considered.
 _STUCK_SQL_SQLITE = (
-    "UPDATE sessions SET status='failed' "
+    "UPDATE research_sessions SET status='failed' "
     "WHERE status='running' "
-    "AND datetime(created_at) < datetime('now', '-15 minutes')"
+    "AND created_at < NOW() - INTERVAL '15 minutes'"
 )
 _STUCK_SQL_PG = (
-    "UPDATE sessions SET status='failed' "
+    "UPDATE research_sessions SET status='failed' "
     "WHERE status='running' "
     "AND created_at < NOW() - INTERVAL '15 minutes'"
 )
 
 
 @router.get("/history")
-async def get_history(request: Request):
+async def get_history(request: Request,
+                      user_id: str = Depends(get_current_user)):
     pool = get_pool()
     async with pool.acquire() as conn:
         try:
@@ -169,7 +184,9 @@ async def get_history(request: Request):
             logger.exception("Stuck-session reaper failed (non-fatal)")
 
         rows = await conn.fetch(
-            "SELECT id, topic, status, created_at FROM sessions "
-            "ORDER BY created_at DESC LIMIT 20"
+            "SELECT id, topic, status, created_at FROM research_sessions "
+            "WHERE user_id = $1 "
+            "ORDER BY created_at DESC LIMIT 20",
+            user_id,
         )
     return [dict(r) for r in rows]

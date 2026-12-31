@@ -55,7 +55,7 @@ FastAPI (HuggingFace Spaces, Docker)
 | Layer    | Tech |
 |----------|------|
 | Backend  | FastAPI 0.119, Python 3.13, async throughout |
-| Agents   | CrewAI 1.14, Gemini 2.5 Flash (all four agents, different temperatures) |
+| Agents   | CrewAI 1.14, Gemini 3.5 Flash-lite (all four agents, different temperatures) |
 | Tools    | Tavily, BeautifulSoup4, WeasyPrint |
 | DB       | asyncpg (Postgres) or aiosqlite (SQLite) — chosen at runtime via `USE_SQLITE` |
 | Frontend | React 18, Vite 5, Tailwind 3, Framer Motion, Recharts |

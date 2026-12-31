@@ -1,32 +1,57 @@
-import { useState, useRef, useCallback } from "react"
+import { useState, useRef, useCallback, useEffect } from "react"
+// Supabase provider SDK (baked at build time via Vite env)
+import { createClient } from "@supabase/supabase-js"
+// API client (same as before; BASE is still used for REST calls)
 import * as api from "../lib/api"
 
-// Resolve the WebSocket base URL.
-//   1. VITE_BACKEND_WS_URL baked at build time (Vercel/Vite) — preferred.
-//   2. In production, fall back to the known HuggingFace Space so the app
-//      never silently tries to open `wss://<vercel-host>/ws/...`, which 404s.
-//   3. In dev (Vite proxy), fall back to the current host with the right scheme.
-const PROD_WS_FALLBACK = "wss://khalid147-research-pipeline-backend.hf.space"
-const WS_BASE =
-  import.meta.env.VITE_BACKEND_WS_URL ||
-  (import.meta.env.PROD
-    ? PROD_WS_FALLBACK
-    : typeof window !== "undefined"
-    ? `${window.location.protocol === "https:" ? "wss" : "ws"}://${window.location.host}`
-    : "")
+// ============================================================
+// Supabase client — injected at build time via VITE_SUPABASE_* env vars
+// ============================================================
+const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || ""
+const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || ""
+supa = createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
 
-export function useResearch() {
-  const [state, setState] = useState("idle") // idle | running | complete | error
-  const [events, setEvents] = useState([])
-  const [report, setReport] = useState(null)
-  const [progress, setProgress] = useState(0)
-  const [topic, setTopic] = useState("")
-  const [sessionId, setSessionId] = useState(null)
-  const [errorMsg, setErrorMsg] = useState(null)
-  const wsRef = useRef(null)
+// ============================================================
+// Auth state
+// ============================================================
+const [user, setUser] = useState(null) // { id, email } | null
+const [session, setSession] = useState(null) // { session_id, ticket } | null
 
-  const startResearch = useCallback(async (newTopic) => {
-    console.log("WS_BASE:", WS_BASE)
+// Initialize Supabase auth state on mount
+useEffect(() => {
+  // Listen to auth changes: session changed, user signed in/out
+  const { data: authListener } = supa.auth.onAuthStateChange((event, session) => {
+    if (event === "SIGNED_IN" && session?.user?.id) {
+      setUser({ id: session.user.id, email: session.user.email })
+      console.log("Supabase: user signed in", session.user.id)
+    } else if (event === "SIGNED_OUT") {
+      setUser(null)
+      setSession(null) // clear any stale session ticket
+      console.log("Supabase: user signed out")
+    }
+  })
+  return () => data?.subscribe ? data.subscribe() : data?.unsubscribe ? data.unsubscribe() : () => {}
+}, [])
+
+// Helper: check if user is authenticated
+const isAuthenticated = !!user?.id
+
+// ============================================================
+// Start research — now requires auth + ticket
+// ============================================================
+const startResearch = useCallback(async (newTopic) => {
+    if (newTopic.length < 5) {
+      setState("error")
+      setErrorMsg("Topic must be at least 5 characters.")
+      return
+    }
+
+    if (!isAuthenticated) {
+      setState("error")
+      setErrorMsg("Please sign in to start research.")
+      return
+    }
+
     setState("running")
     setEvents([])
     setReport(null)
@@ -34,6 +59,8 @@ export function useResearch() {
     setErrorMsg(null)
     setTopic(newTopic)
 
+    // 1. Start research on the backend (POST /research)
+    //    The backend will bind the session to user_id via the Depends(get_current_user)
     let session
     try {
       session = await api.startResearch(newTopic)
@@ -49,52 +76,67 @@ export function useResearch() {
       setErrorMsg("Backend did not return a session_id")
       return
     }
-    console.log("session_id:", session.session_id)
-    setSessionId(session.session_id)
+    const bsId = session.session_id
+    console.log("session_id:", bsId)
 
-    const wsUrl = `${WS_BASE}/ws/progress/${session.session_id}`
-    console.log("Opening WebSocket:", wsUrl)
-    const ws = new WebSocket(wsUrl)
-    wsRef.current = ws
+    // 2. Request a one-time WS ticket from the backend
+    try {
+      const ticketRes = await api.getTicket(bsId)  // new endpoint: POST /api/ticket
+      const ticket = ticketRes.ticket
+      console.log("Got WS ticket:", ticket?.substring(0, 8) + "...")
 
-    ws.onopen = () => console.log("WebSocket OPENED ✅", wsUrl)
-    ws.onclose = (e) =>
-      console.log("WebSocket CLOSED:", e.code, e.reason)
+      // 3. Open WebSocket with ticket in query string
+      const wsUrl = `${api.BASE}/ws/progress/${bsId}?ticket=${ticket}`
+      console.log("Opening WebSocket:", wsUrl)
+      const ws = new WebSocket(wsUrl)
+      wsRef.current = ws
 
-    ws.onmessage = async (e) => {
-      let event
-      try {
-        event = JSON.parse(e.data)
-      } catch {
-        return
-      }
-      setEvents((prev) => [event, ...prev].slice(0, 200))
-      if (typeof event.percent === "number") setProgress(event.percent)
+      ws.onopen = () => console.log("WebSocket OPENED ✅", wsUrl)
 
-      if (event.type === "complete") {
-        setState("complete")
-        setProgress(100)
-        ws.close()
+      ws.onclose = (e) =>
+        console.log("WebSocket CLOSED:", e.code, e.reason)
+
+      ws.onmessage = async (e) => {
+        let event
         try {
-          const data = await api.getReport(event.report_id)
-          setReport(data)
-        } catch (err) {
-          setErrorMsg(String(err.message || err))
+          event = JSON.parse(e.data)
+        } catch {
+          return
+        }
+        setEvents((prev) => [event, ...prev].slice(0, 200))
+        if (typeof event.percent === "number") setProgress(event.percent)
+
+        if (event.type === "complete") {
+          setState("complete")
+          setProgress(100)
+          ws.close()
+          try {
+            const data = await api.getReport(event.report_id)
+            setReport(data)
+          } catch (err) {
+            setErrorMsg(String(err.message || err))
+          }
+        }
+        if (event.type === "error") {
+          setState("error")
+          setErrorMsg(event.message || "Unknown error")
+          ws.close()
         }
       }
-      if (event.type === "error") {
-        setState("error")
-        setErrorMsg(event.message || "Unknown error")
-        ws.close()
-      }
-    }
 
-    ws.onerror = (e) => {
-      console.error("WebSocket ERROR ❌", e, "url:", wsUrl)
+      ws.onerror = (e) => {
+        console.error("WebSocket ERROR ❌", e, "url:", wsUrl)
+        setState("error")
+        setErrorMsg("WebSocket connection failed")
+      }
+    } catch (ticketErr) {
+      console.error("Failed to get WS ticket:", ticketErr)
       setState("error")
-      setErrorMsg("WebSocket connection failed")
+      setErrorMsg(String(ticketErr.message || ticketErr))
     }
   }, [])
+
+// ... keep cancel and reset the same as before ...
 
   const cancel = useCallback(() => {
     wsRef.current?.close()
@@ -112,7 +154,10 @@ export function useResearch() {
     setErrorMsg(null)
   }, [])
 
-  return {
+// ============================================================
+// Return everything the UI needs
+// ============================================================
+return {
     state,
     events,
     report,
@@ -120,8 +165,25 @@ export function useResearch() {
     topic,
     sessionId,
     errorMsg,
+    user,                 // { id, email } | null — for UI display
+    isAuthenticated,     // boolean — protect UI elements
     startResearch,
     cancel,
     reset,
+    // Supabase login/logout helpers (UI can call these directly or via buttons)
+    supa,
+    login: async () => {
+      // Trigger the Supabase OAuth/signin flow; the redirect URL should point back
+      // to the app. We'll use the supa.auth.signInWithO redirect method.
+      // For now, just initiate the flow:
+      await supa.auth.signInWithOAuth({
+        provider: "google", // or "email" for password-only
+        // redirectTo: window.location.origin + "/auth/callback"
+      })
+    },
+    logout: async () => {
+      await supa.auth.signOut()
+      setUser(null)
+      setSession(null)
+    },
   }
-}

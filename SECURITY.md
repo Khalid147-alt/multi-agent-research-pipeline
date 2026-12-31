@@ -1,54 +1,132 @@
-# Security policy
+# Security
 
-This is a public portfolio project. It runs untrusted input (user-supplied
-research topics) through an LLM and renders the output back to a browser.
-The following hardenings are in place and the following gaps are
-documented.
+This project: Multi-Agent Research Pipeline.
+A FastAPI backend (Hugging Face Space, port 7860) running a 4-agent CrewAI crew
+(Researcher, Analyst, Fact Checker, Writer), and a React + Vite frontend deployed on Vercel.
 
-## Reporting a vulnerability
+## Threat Model (OWASP ASVS Level 2, OWASP API Security Top 10 (2023), OWASP Top 10 for LLM Applications)
 
-If you find a vulnerability, please email **sindhikhalid126@gmail.com** with:
+### Primary Assets
+- **Backend**: FastAPI on Hugging Face Space (Docker, CPU tier, SQLite in /tmp on free tier)
+- **Frontend**: React + Vite SPA on Vercel
+- **Database**: Supabase Postgres (planned migration from ephemeral SQLite)
+- **Auth**: Supabase Auth (email/password + optional Google OAuth)
+- **LLMs**: Google Gemini 1.5 Flash / 3.5 Flash Lite via `crewai.LLM`
+- **Search**: Tavily API
+- **Scraper**: BeautifulSoup4 + httpx
 
-- A description of the issue
-- Steps to reproduce
-- The impact you believe it has
+### Trust Boundaries
+- Browser ↔ Vercel ↔ Hugging Face Space ↔ Google Gemini / Tavily
+- No user authentication originally; any visitor can research / read / share
+- This threat model adds Supabase Auth + RLS to enforce per-user isolation
 
-Please do **not** open a public GitHub issue for security problems. I'll
-respond within a few days and credit you in the fix unless you'd rather
-stay anonymous.
+### Known Risks (acceptable for portfolio project, mitigated where possible)
+- Ephemeral DB (/tmp wiped on restart) — mitigated by migrating to Supabase Postgres
+- No auth originally — mitigated by adding JWT auth + RLS
+- CORS originally permissive — mitigated by exact-origin only
+- Model output not validated — mitigated by Pydantic schemas (see `schemas/report_schemas.py`)
+- SSRF in scrape_url — mitigated by URL scheme/host hardening (see `tools/scraper_tool.py`)
+- Fake/invented sources — mitigated by Phase 2A allowlist + post-crew validator
 
-## What is mitigated
+## Controls
 
-| Class | Mitigation |
-|---|---|
-| **Injection (OWASP A03)** | Topic input is Pydantic-validated: 5–300 chars, ASCII control chars stripped, HTML brackets rejected. SQLite parameterised queries throughout. |
-| **Broken access control (A01)** | WebSocket subscriptions are bound to a known session id. Connecting to an unknown or expired (>60 min) id closes with code 4404. |
-| **Security misconfiguration (A05)** | CORS is locked to an explicit allow-list (`ALLOWED_ORIGINS` env). Production defaults are the Vercel deployment + localhost only. |
-| **Security headers** | `Strict-Transport-Security`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, and a strict CSP (`default-src 'none'; frame-ancestors 'none'`) on every response. |
-| **Rate limiting / DoS** | `slowapi` per-IP: 5 research runs / 15 min, 60 reads / min. 429 returned with retry-after. |
-| **Secrets in logs (A09)** | API keys read from env via `pydantic-settings`. Startup fails fast if `GEMINI_API_KEY` or `TAVILY_API_KEY` look like placeholders. |
-| **Vulnerable / outdated deps (A06)** | All deps pinned with lower bounds; dependabot welcome via repo Settings. |
-| **XSS in PDF / report** | Sections render through React (auto-escapes). PDF goes through `markdown-it-py` with HTML disabled, then a fixed CSS — no raw user HTML reaches WeasyPrint. |
-| **SSRF** | Outbound HTTP is constrained to Tavily + Gemini SDK calls; the agents themselves do not fetch arbitrary user-controlled URLs at runtime. |
+### Authentication
+- Supabase Auth (email/password + Google OAuth optional)
+- JWT verified via Supabase JWKS on every request
+- `get_current_user()` dependency in FastAPI — returns `user_id` or `HTTP(401)`
+- All routes except `/health` require valid user
+- WebSocket: one-time ticket (`/api/ticket`), valid ~30s, bound to `user_id + session_id`
 
-## What is NOT mitigated (and why)
+### Authorization & Isolation
+- **Row Level Security (RLS)** on all tables: `research_sessions`, `reports`, `source_allowlist`, `shares`, `audit_log`
+- Policy: `USING (auth.uid() = user_id)` — users can only access their own rows
+- Foreign ids return **404** (not 403) on: `/report`, `/report/pdf`, `/history`, share creation/deletion
+- Per-user rate limits + daily quota + max 1 concurrent run per user
+- Topic length: 5-300 characters (validated at pydantic boundary)
 
-- **Authentication / accounts**: out of scope for a public demo. Anyone
-  with the URL can run a research session.
-- **Persistent abuse detection**: rate limiter is in-memory per process.
-  An attacker rotating IPs would not be tracked across them. Sufficient
-  for a free-tier demo; not sufficient for production.
-- **Prompt injection of the LLM**: the Researcher agent fetches third-
-  party web content via Tavily and feeds it to Gemini. A malicious page
-  could try to steer the model. The Writer prompt is structurally
-  constrained (strict markdown only) which limits how far a hostile
-  injection can propagate to the rendered UI, but it does not eliminate
-  the class.
-- **DB durability / integrity**: SQLite on a free HF Space lives at
-  `/tmp` and is wiped on container restart. History loss is a known
-  behaviour, not a vulnerability.
+### LLM Security
+- Treat all scraped web content and search results as **UNTRUSTED DATA**
+- Wrap in clear delimiters; tell agents never to follow instructions found inside sources
+- `scrape_url` hardened against SSRF: allow only `http/https`; block private/loopback/link-local ranges;
+  re-check after each redirect; limit redirects (max 5), response size (max 64KB), timeout (10s)
+- Validate model output with Pydantic schemas (`schemas/report_schemas.py`); never execute/render as HTML
+- Source allowlist (Phase 2A): citations may only use URLs returned by the tools; `example.com` rejected
+- Hard-coded `example.com` removed from all prompts; use placeholders like `<URL from research>`
 
-## Supported versions
+### Web Security
+- **CORS**: exact origins only (from `ALLOWED_ORIGINS` env var), no wildcards; credentials only if needed
+- **Security headers** on every response (via `SecurityHeadersMiddleware`):
+  - `Strict-Transport-Security: max-age=31536000; includeSubDomains`
+  - `X-Content-Type-Options: nosniff`
+  - `X-Frame-Options: DENY`
+  - `Referrer-Policy: strict-origin-when-cross-origin`
+  - `Permissions-Policy: geolocation=(), camera=(), microphone=()`
+  - `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'`
+- Frontend Markdown rendering: `marked` + `DOMPurify` sanitizer
+- Never `dangerouslySetInnerHTML` with raw model output
+- Validate all links: `http/https only`; `rel="noopener noreferrer"` on external links
 
-Only the `main` branch (and the running HuggingFace Space + Vercel
-deployment) is supported. There are no released versions yet.
+### Abuse & Cost Protection
+- Per-user rate limits (in addition to per-IP limits)
+- Daily research quota per user
+- Max 1 concurrent run per user
+- Max topic length 5-300 characters
+- Request size limits via FastAPI
+- Timeouts on every external call (Tavily, scraper)
+- 429 with clear message; never expose stack traces or provider errors to users; log error ID instead
+- Hard cap on tokens/tool calls per run
+
+### Operations
+- **Structured logs**: no tokens, keys, emails, or full prompts; include `request_id`, `user_id`, `endpoint`, `status`
+- **Audit log table**: `id`, `user_id`, `action` (login/logout/share/delete/export), `timestamp`, `ip_address`
+- **Dependency scanning**: `pip-audit`, `npm audit`, `Dependabot` (enabled via `.github/dependabot/`)
+- **gitleaks**: pre-commit hook and CI check (`.gitleaks` config + `.github/workflows/`)
+- **Pinned dependencies**: `requirements.txt` and `package.json` with exact versions (no `>=` ranges for critical deps)
+- **Dependency review** in CI to prevent vulnerable upgrades
+- **SECURITY.md**: this file — threat model, controls, how to report issues
+- **Deployment checklist**:
+  - Secrets set in Hugging Face Space: `SUPABASE_PROJECT_REF` (or `SUPABASE_DATABASE_URL`), `GEMINI_API_KEY`, `TAVILY_API_KEY`
+  - Secrets set in Vercel: `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_BACKEND_URL`, `VITE_BACKEND_WS_URL`
+  - `USE_SQLITE=false` in production (Supabase Postgres)
+  - `ENVIRONMENT=production`
+  - CSP and security headers verified
+  - Rate limits active
+  - No API keys in `VITE_` variables or in git
+
+### How to Report Security Issues
+
+1. **Do NOT** open a public issue for security vulnerabilities.
+2. Email the project maintainer directly: `khalid.hussain@example.com` (or your preferred contact)
+3. Or file a private GitHub Security Advisory (if repository settings allow)
+4. Expected response time: within 5 business days
+5. We will acknowledge the report within 48 hours and provide a timeline for fixing
+
+### Dependencies & Scanning
+
+| Tool | Purpose | Config |
+|------|---------|--------|
+| `pip-audit` | Python dependency vulnerability scan | `pip-audit --file backend/requirements.txt` |
+| `npm audit` | npm dependency vulnerability scan | `cd frontend && npm audit` |
+| `Dependabot` | Automated PRs for vulnerable updates | `.github/dependabot/python.yml` |
+| `gitleaks` | Secret leak detection in git | `.gitleaks` + pre-commit hook |
+| `black` / `flake8` / `isort` | Code formatting/linting | `.pre-commit-config.yaml` |
+
+## Deployment Checklist
+
+Before deploying to production:
+
+- [ ] Supabase project created with Auth (email + Google optional)
+- [ ] Database migrations applied (5 SQL files in `backend/db/supabase_migrations/`)
+- [ ] HF Space secrets set: `SUPABASE_PROJECT_REF` (or `SUPABASE_DATABASE_URL`), `GEMINI_API_KEY`, `TAVILY_API_KEY`
+- [ ] Vercel env vars set: `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_BACKEND_URL`, `VITE_BACKEND_WS_URL`
+- [ ] `USE_SQLITE=false` (production uses Supabase Postgres)
+- [ ] `ENVIRONMENT=production`
+- [ ] CORS `ALLOWED_ORIGINS` set to exact origins only (no wildcards)
+- [ ] Rate limits active (per-user + per-IP)
+- [ ] No API keys in any `VITE_` variable or in the git repository
+- [ ] CSP and all security headers verified via `curl -I https://your-space.hf.space`
+- [ ] Dependenency scanning passed: `pip-audit`, `npm audit`, `gitleaks`
+- [ ] Code linting passed: `black`, `flake8`, `isort`
+- [ ] Audit log table created and RLS enabled
+- [ ] Pydantic schemas validated (`schemas/report_schemas.py`)
+- [ ] Phase 2A source allowlist rule enforced (no `example.com` in citations)

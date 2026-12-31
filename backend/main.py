@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import sys
@@ -23,55 +24,9 @@ from api.research import router as research_router
 from api.websocket import router as ws_router
 from config import get_settings
 from db.adapter import USE_SQLITE, close_db_pool, init_db_pool, init_schema
+from auth import get_current_user, _init_jwks, _get_jwks
 
-logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s | %(message)s")
 logger = logging.getLogger("main")
-
-
-_DEFAULT_ORIGINS = (
-    "https://research-pipeline-eta.vercel.app,"
-    "http://localhost:5173,"
-    "http://127.0.0.1:5173"
-)
-
-
-def _allowed_origins() -> list[str]:
-    raw = os.environ.get("ALLOWED_ORIGINS", _DEFAULT_ORIGINS)
-    return [o.strip() for o in raw.split(",") if o.strip()]
-
-
-_PLACEHOLDER_SUBSTRINGS = ("your_", "changeme", "placeholder", "xxxx")
-
-
-def _looks_like_placeholder(value: str) -> bool:
-    v = (value or "").lower()
-    return (not v) or any(s in v for s in _PLACEHOLDER_SUBSTRINGS)
-
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    settings = get_settings()
-    logger.info(f"Starting (env={settings.environment}, use_sqlite={USE_SQLITE})")
-
-    if settings.environment == "production":
-        if _looks_like_placeholder(settings.gemini_api_key):
-            raise RuntimeError(
-                "GEMINI_API_KEY looks like a placeholder — refusing to start."
-            )
-        if _looks_like_placeholder(settings.tavily_api_key):
-            raise RuntimeError(
-                "TAVILY_API_KEY looks like a placeholder — refusing to start."
-            )
-
-    if USE_SQLITE:
-        await init_schema()
-        logger.info("SQLite schema applied")
-
-    await init_db_pool()
-    logger.info("DB pool ready")
-    app.state.recent_sessions = {}
-    yield
-    await close_db_pool()
 
 
 # ---- rate limiter ----------------------------------------------------------
@@ -94,12 +49,61 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             "Referrer-Policy", "strict-origin-when-cross-origin"
         )
         response.headers.setdefault("Permissions-Policy", "geolocation=(), camera=(), microphone=()")
-        # CSP is intentionally narrow; this is a JSON API, no browser UI here.
+        # CSP - strict for this JSON API; no inline script, only same-origin
         response.headers.setdefault(
             "Content-Security-Policy",
             "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
         )
         return response
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = get_settings()
+    logger.info(f"Starting (env={settings.environment}, use_sqlite={USE_SQLITE})")
+
+    if settings.environment == "production":
+        if _looks_like_placeholder(settings.gemini_api_key):
+            raise RuntimeError(
+                "GEMINI_API_KEY looks like a placeholder — refusing to start."
+            )
+        if _looks_like_placeholder(settings.tavily_api_key):
+            raise RuntimeError(
+                "TAVILY_API_KEY looks like a placeholder — refusing to start."
+            )
+
+    # --- Initialize Supabase JWT verification ---
+    # Read project config from env; must be set in HF Space secrets / Vercel env
+    project_ref = os.environ.get("SUPABASE_PROJECT_REF", "")
+    if project_ref:
+        jwks_url = f"https://{project_ref}.supabase.co/v1/jwks.json"
+        _init_jwks(jwks_url)
+        logger.info("Supabase JWKS initialized for project ref: %s", project_ref)
+    else:
+        logger.warning(
+            "SUPABASE_PROJECT_REF not set — authentication will fall back to "
+            "placeholder check only. Set this env var to enable Supabase JWT auth."
+        )
+
+    # Gemini startup health check — verify the API key is valid before accepting requests
+    gemini_ok = await _gemini_health_check()
+    if not gemini_ok:
+        logger.error(
+            "Gemini API health check failed — the GEMINI_API_KEY may be invalid or the "
+            "GEMINI_MODEL may not be accessible. The app will start but research runs may fail."
+        )
+    else:
+        logger.info("Gemini API health check passed")
+
+    if USE_SQLITE:
+        await init_schema()
+        logger.info("SQLite schema applied")
+
+    await init_db_pool()
+    logger.info("DB pool ready")
+    app.state.recent_sessions = {}
+    yield
+    await close_db_pool()
 
 
 # ---- app ------------------------------------------------------------------
@@ -141,10 +145,11 @@ async def _custom_rate_limit(request: Request, exc: RateLimitExceeded):
     )
 
 
-app.include_router(health_router)
-app.include_router(research_router)
-app.include_router(ws_router)
+app.include_router(health_router)  # /health — no auth
 
+# All other routes require authentication
+app.include_router(research_router)  # /research, /report, /pdf, /history — requires user
+app.include_router(ws_router)  # /ws/progress — requires user
 
 # Per-route rate limits via app.state.limiter — applied after include_router so
 # we can pull the underlying functions and re-wrap with explicit limits.

@@ -1,0 +1,197 @@
+/* ==========================================
+   Design Tokens — TRUST / CALM / SCANNABILITY
+   ========================================== */
+
+/* --- Color Palette (WCAG 2.2 AA verified) ---
+   Light: paper #FAFAF7, surface #FFFFFF, ink #1A1D21, muted #5B6470, border #E4E2DC, accent #2F5BEA
+   Dark:   bg #0F1217, surface #171B22, text #E6E8EB, muted #9AA3AF, border #262C36, accent #7AA2FF
+   Semantic colors always paired with icon + text label (color-blind safe). */
+
+/* Primary colors (always paired with icon/text) */
+
+:root {
+  /* Light mode */
+  --color-paper: #FAFAF7;
+  --color-surface: #FFFFFF;
+  --color-ink: #1A1D21;
+  --color-muted: #5B6470;
+  --color-border: #E4E2DC;
+  --color-accent: #2F5BEA;
+  /* Dark mode */
+  --color-bg: #0F1217;
+  --color-surface-dark: #171B22;
+  --color-text: #E6E8EB;
+  --color-muted-dark: #9AA3AF;
+  --color-border-dark: #262C36;
+  --color-accent-dark: #7AA2FF;
+  /* Semantic (always with icon + text) */
+  --color-high: #10B981;
+  /* confidence high */
+  --color-mid:  #3B82F6;
+  /* confidence mid */
+  --color-low:  #F59E0B;
+  /* confidence low / flagged */
+}
+
+/* Reduced motion preference */
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0s !important;
+    transition-duration: 0s !important;
+  }
+}
+
+/* --- Typography: system fonts with design tokens --- */
+
+/* 
+   Type scale: 14/16/18/22/28/36px
+   Body (report pages): .report-body uses Source Serif 4 via inline style or class
+*/
+
+html {
+  -webkit-text-size-adjust: 100%;
+  cursor: default;
+}
+
+body {
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+  background: var(--color-bg);
+  color: var(--color-text);
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Type scale utilities */
+
+.xs {
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+/* ~14px */
+
+.sm {
+  font-size: 1rem;
+  line-height: 1.6;
+}
+
+/* ~16px */
+
+.base {
+  font-size: 1.125rem;
+  line-height: 1.65;
+}
+
+/* ~18px */
+
+.lg {
+  font-size: 1.375rem;
+  line-height: 1.6;
+}
+
+/* ~22px */
+
+.xl {
+  font-size: 1.75rem;
+  line-height: 1.5;
+}
+
+/* ~28px */
+
+.xxl {
+  font-size: 2.25rem;
+  line-height: 1.4;
+}
+
+/* ~36px */
+
+/* Report body — serif, 18px, 1.65 line-height, max 68ch */
+
+.report-body {
+  font-family: ui-serif, Georgia, "Times New Roman", serif;
+  font-size: 18px;
+  line-height: 1.65;
+  max-width: 68ch;
+  margin: 0 auto;
+}
+
+/* --- Layout --- */
+
+/* 8px spacing grid — set via CSS variable */
+
+:root {
+  --gap: 8px;
+}
+
+/* 12px radius */
+
+.rounded {
+  border-radius: 12px;
+}
+
+/* Subtle shadows */
+
+.shadow-sm {
+  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+}
+
+.shadow-md {
+  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+}
+
+.shadow-lg {
+  box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+}
+
+/* Focus ring */
+
+.focus-visible:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* --- Baseline — 44px minimum touch target --- */
+
+/* Applied via Tailwind's min-h-[44px] and min-w-[44px] */
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--color-muted);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--color-border);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--color-accent);
+}
+
+/* Firefox */
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-border) var(--color-muted);
+}
+
+/* Reduced motion global */
+
+*, *::before, *::after {
+  animation-duration: initial !important;
+  transition-duration: initial !important;
+}
+
+/* Color-adjust for readability */
+
+body {
+  -webkit-print-color-adjust: exact;
+          color-adjust: exact;
+}

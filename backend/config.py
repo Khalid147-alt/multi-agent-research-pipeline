@@ -11,8 +11,12 @@ class Settings(BaseSettings):
     environment: str = "development"
     use_sqlite: bool = False
     max_search_results: int = 8
-    gemini_model: str = "gemini-2.5-flash-lite"
+    gemini_model: str = "gemini-3.5-flash-lite"
     groq_model: str = "llama-3.3-70b-versatile"
+    # Which provider the agent LLM factories should use. "groq" | "gemini".
+    # Default to groq: its free tier comfortably runs a full 4-agent crew,
+    # whereas Gemini free tier is capped at 20 req/day per model.
+    llm_provider: str = "groq"
 
     class Config:
         env_file = ".env"

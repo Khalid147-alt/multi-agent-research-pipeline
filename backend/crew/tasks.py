@@ -1,14 +1,23 @@
 from crewai import Task
 
 
-def build_tasks(researcher, analyst, fact_checker, writer, topic: str):
+def build_tasks(researcher, analyst, fact_checker, writer, topic: str, allowed_urls: list = None):
+    url_list_md = ""
+    if allowed_urls:
+        url_list_md = "## Allowed URLs (use only these, cite as [1], [2], etc. — never write a URL yourself)\n"
+        for i, u in enumerate(allowed_urls, 1):
+            url_list_md += f"[{i}] {u}\n"
+
     research_task = Task(
         description=f"""Research: "{topic}"
         1. Run 3-5 search queries covering different angles
         2. Scrape top 3 results for full content
         3. Compile findings with full source URLs
-        Output: Facts, quotes, statistics with sources (8+ sources minimum).""",
-        expected_output="Structured research findings with 8+ cited sources",
+        4. Output must include a numbered source list at the end:
+           {url_list_md}[1] https://weforum.org/...
+           [2] https://linkedin.com/...
+           Output: Facts, quotes, statistics with sources (8+ sources minimum).""",
+        expected_output="Structured research findings with 8+ cited sources, including a numbered source list at the end",
         agent=researcher,
     )
 
@@ -58,8 +67,8 @@ OUTPUT FORMAT — STRICT. The report is parsed by a downstream system. Follow EX
 7. End with `## Sources` — a numbered list:
    ```
    ## Sources
-   1. https://example.com/article-one
-   2. https://example.com/article-two
+   1. https://weforum.org/article-one
+   2. https://linkedin.com/industry-report
    ```
    URLs only, one per line, with the number matching the inline `[N]` citations.
 
@@ -76,14 +85,17 @@ The market grew 40% in 2025 [1] driven by enterprise adoption [2].
 Confidence: 90%
 
 ## Sources
-1. https://example.com/source-one
-2. https://example.com/source-two
+1. https://weforum.org/source-one
+2. https://linkedin.com/source-two
 ```
 
-Do NOT wrap the output in code fences. Do NOT add a closing summary after Sources. Start your response with `## Executive Summary` on the very first line.""",
-        expected_output="Strict markdown report: ## sections each ending with `Confidence: NN%`, final ## Sources list of URLs. No HTML, no code fences.",
+Do NOT wrap the output in code fences. Do NOT add a closing summary after Sources. Start your response with `## Executive Summary` on the very first line.
+
+IMPORTANT: You are given the ALLOWED URLS above. Use ONLY these URLs. Cite them as [1], [2], etc. Never write a URL yourself. If a URL is not in the allowed list, do not include it in the Sources section. Do NOT use example.com or any URL not in the allowed list.
+""",
+        expected_output="Strict markdown report: ## sections each ending with `Confidence: NN%`, final ## Sources list of URLs from allowed list. No HTML, no code fences.",
         agent=writer,
-        context=[fact_check_task],
+        context=[fact_check_task, research_task],
     )
 
     return [research_task, analysis_task, fact_check_task, write_task]

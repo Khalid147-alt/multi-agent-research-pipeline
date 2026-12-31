@@ -1,0 +1,25 @@
+# Dependabot for Python dependencies
+# See dependabot docs: https://docs.github.com/en/dependabot/updating-dependencies
+
+version: 2
+updates:
+  # Enable version updates for pip
+  - package-ecosystem: "pip"
+    directory: "/backend"  # location of requirement files
+    schedule:
+      interval: "weekly"
+      time: "04:00"
+    open-pull-requests-limit: 5
+    # Ignore specific packages if needed
+    # ignore:
+    #   - dependency-type: "direct"
+    #     update-type: "version bump"
+    #     package-name: "some-old-package"
+
+  # Enable version updates for npm
+  - package-ecosystem: "npm"
+    directory: "/frontend"
+    schedule:
+      interval: "weekly"
+      time: "04:00"
+    open-pull-requests-limit: 5
